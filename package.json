@@ -1,21 +1,14 @@
-{
-  "name": "smartbiz",
-  "version": "1.0.0",
-  "description": "",
-  "main": "index.js",
-  "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
-  },
-  "keywords": [],
-  "author": "",
-  "license": "ISC",
-  "type": "commonjs",
-  "dependencies": {
-    "telegraf": "^4.16.3"
 
-const { Telegraf } = require('telegraf');
-const bot = new Telegraf(process.env.BOT_TOKEN);
-bot.start((ctx) => ctx.reply('Welcome!'));
-bot.launch();
-  }
+{
+"name": "smartbiz",
+"version": "1.0.0",
+"description": "",
+"main": "index.js",
+"scripts": {
+"start": "node index.js"
+},
+"dependencies": {
+"telegraf": "^4.16.3"
 }
+}
+J
