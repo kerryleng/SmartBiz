@@ -79,16 +79,17 @@
     const id = encodeURIComponent(state.business.businessId);
     const base = `/api/v1/businesses/${id}`;
     if (state.view === "overview") {
-      const [products, customers, orders, inventory, profile] = await Promise.all([
-        api(base + "/products"), api(base + "/customers"), api(base + "/orders").catch(() => []),
-        api(base + "/inventory"), api(base + "/profile"),
-      ]);
+      const [summary, profile] = await Promise.all([api(base + "/dashboard/summary"), api(base + "/profile")]);
       const stats = node("div", undefined, "stats");
-      [[products.length, "Products"], [customers.length, "Customers"], [orders.length, "Orders"], [inventory.length, "Inventory items"]]
+      [[summary.productCount, "Active products"], [summary.customerCount, "Customers"],
+        [summary.orderCount, "Orders"], [summary.inventoryCount, "Inventory items"],
+        [summary.completedOrderCount, "Completed orders"],
+        [`${state.business.currency} ${Number(summary.completedSalesTotal).toFixed(2)}`, "Completed sales"],
+        [summary.lowStockItems, "Low-stock items"]]
         .forEach(([value, label]) => { const card = node("div", undefined, "stat"); card.append(node("b", value), node("span", label)); stats.append(card); });
       root.append(stats);
       const welcome = node("section", undefined, "panel");
-      welcome.append(node("h2", `Welcome to ${profile.name}`), node("p", "Your business workspace is ready. Use the sections above to manage daily operations."));
+      welcome.append(node("h2", `Welcome to ${profile.name}`), node("p", "Sales total includes completed orders only. Inventory alerts use each item's configured low-stock threshold."));
       root.append(welcome);
     } else if (state.view === "products") {
       const records = await api(base + "/products");
@@ -169,13 +170,29 @@
       root.append(form, listPanel("Inventory", records, (x) => x.product?.name || x.productName || x.id, (x) => `${x.quantity} ${x.unit || "unit"}`));
     } else if (state.view === "profile") {
       const profile = await api(base + "/profile");
-      const panel = node("section", undefined, "panel");
+      const panel = node("form", undefined, "panel");
+      panel.dataset.create = "profile";
       panel.append(node("h2", "Business profile"));
-      [["Name", profile.name], ["Type", profile.type], ["Phone", profile.phone || "Not set"],
-        ["Email", profile.email || "Not set"], ["Address", profile.address || "Not set"],
-        ["Currency", profile.currency], ["Timezone", profile.timezone]].forEach(([label, value]) => {
-          const row = node("div", undefined, "item"); row.append(node("small", label), node("strong", value)); panel.append(row);
-        });
+      const fields = [
+        ["name", "Business name", "text", profile.name, true],
+        ["phone", "Phone", "tel", profile.phone || "", false],
+        ["email", "Email", "email", profile.email || "", false],
+        ["address", "Address", "text", profile.address || "", false],
+        ["timezone", "Timezone", "text", profile.timezone || "Asia/Phnom_Penh", true],
+      ];
+      fields.forEach(([name,label,type,value,required]) => {
+        const caption=node("label",label); caption.htmlFor="profile-"+name;
+        const input=node("input"); input.id="profile-"+name; input.name=name; input.type=type; input.value=value;
+        if(required) input.required=true;
+        panel.append(caption,input);
+      });
+      const currencyLabel=node("label","Currency"); currencyLabel.htmlFor="profile-currency";
+      const currency=node("select"); currency.id="profile-currency"; currency.name="currency";
+      [["USD","USD"],["KHR","KHR"]].forEach(([value,label])=>{const option=node("option",label);option.value=value;option.selected=profile.currency===value;currency.append(option);});
+      panel.append(currencyLabel,currency);
+      const submit=node("button","Save profile","primary"); submit.type="submit";
+      if (!["OWNER","ADMIN"].includes(state.business.role)) { panel.append(node("p","Only business owners and admins can edit this profile.")); submit.disabled=true; }
+      panel.append(submit);
       root.append(panel);
     }
     message("");
@@ -194,7 +211,10 @@
       let path;
       if (form.dataset.create === "product") path = "products";
       else if (form.dataset.create === "customer") path = "customers";
-      else if (form.dataset.create === "order") {
+      else if (form.dataset.create === "profile") {
+        path = "profile";
+        for (const key of ["phone","email","address"]) if (!(key in payload)) payload[key] = null;
+      } else if (form.dataset.create === "order") {
         path = "orders";
         const productIds = values.getAll("productId");
         const quantities = values.getAll("quantity");
@@ -204,8 +224,14 @@
       } else path = "inventory/adjustments";
       if (form.dataset.create === "inventory") payload.quantityChange = Number(payload.quantityChange);
       await api(`/api/v1/businesses/${id}/${path}`, { method: "POST", body: JSON.stringify(payload) });
-      const labels = { product: "Product saved.", customer: "Customer saved.", order: "Order created.", inventory: "Stock adjustment saved." };
+      const labels = { product: "Product saved.", customer: "Customer saved.", profile: "Business profile updated.", order: "Order created.", inventory: "Stock adjustment saved." };
       message(labels[form.dataset.create], "success");
+      if (form.dataset.create === "profile") {
+        state.business.name = payload.name;
+        state.business.currency = payload.currency;
+        $("business-name-heading").textContent = payload.name;
+        $("business-meta").textContent = `${state.business.type.replaceAll("_", " ")} · ${payload.currency} · ${state.business.role}`;
+      }
       await renderView();
     } catch (error) { message(error.message, "error"); }
     finally { submit.disabled = false; }
