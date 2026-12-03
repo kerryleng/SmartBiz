@@ -1133,8 +1133,12 @@ test("Telegram campaign sends once to linked opted-in customers and skips revoke
     updateMany: async ({ where, data }) => {
       const found = storedRecipients.find((row) => row.id === where.id && row.status === where.status);
       if (!found) return { count: 0 };
-      Object.assign(found, data);
-      if (data.attempts?.increment) found.attempts += data.attempts.increment;
+      const updates = { ...data };
+      if (updates.attempts?.increment) {
+        found.attempts += updates.attempts.increment;
+        delete updates.attempts;
+      }
+      Object.assign(found, updates);
       return { count: 1 };
     },
     count: async ({ where }) => storedRecipients.filter((row) => row.status === where.status).length,
