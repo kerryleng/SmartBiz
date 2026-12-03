@@ -464,6 +464,8 @@ export function createApiServer({
         campaignClickStats,
         campaignConversionGroups,
         campaignConvertedCustomers,
+        campaignRedemptionStats,
+        campaignDiscountGroups,
         loyaltyAccounts,
         loyaltyTransactionGroups,
         activeLoyaltyAccounts,
@@ -516,6 +518,17 @@ export function createApiServer({
             businessId, sentAt: { not: null }, clickedAt: { gte: periodStart, lte: now },
             orders: { some: { status: "COMPLETED" } },
           },
+        }),
+        prisma.campaignOfferRedemption.groupBy({
+          by: ["status"],
+          where: { businessId, reservedAt: { gte: periodStart, lte: now } },
+          _count: { _all: true },
+        }),
+        prisma.campaignOfferRedemption.groupBy({
+          by: ["currency"],
+          where: { businessId, status: "REDEEMED", redeemedAt: { gte: periodStart, lte: now } },
+          _sum: { discountAmount: true },
+          _count: { _all: true },
         }),
         prisma.loyaltyAccount.aggregate({
           where: { businessId },
@@ -594,6 +607,12 @@ export function createApiServer({
         revenue: Number(group._sum?.total ?? 0),
         orderCount: group._count?._all ?? 0,
       }));
+      const redemptionsByStatus = new Map(campaignRedemptionStats.map((group) => [group.status, group._count?._all ?? 0]));
+      const campaignDiscountsAppliedByCurrency = campaignDiscountGroups.map((group) => ({
+        currency: group.currency,
+        discountAmount: Number(group._sum?.discountAmount ?? 0),
+        redemptionCount: group._count?._all ?? 0,
+      }));
       const loyaltyByType = new Map(loyaltyTransactionGroups.map((group) => [
         group.type,
         { points: Number(group._sum?.pointsChange ?? 0), count: group._count?._all ?? 0 },
@@ -628,6 +647,10 @@ export function createApiServer({
           convertedOrders: campaignConvertedOrders,
           conversionRate: campaignUniqueClicks ? (campaignConvertedCustomers / campaignUniqueClicks) * 100 : 0,
           attributedRevenueByCurrency: campaignAttributedRevenueByCurrency,
+          reservedOffers: redemptionsByStatus.get("RESERVED") ?? 0,
+          redeemedOffers: redemptionsByStatus.get("REDEEMED") ?? 0,
+          releasedOffers: redemptionsByStatus.get("RELEASED") ?? 0,
+          discountsAppliedByCurrency: campaignDiscountsAppliedByCurrency,
           revenueAttributionAvailable: true,
           attributionWindowDays: 7,
           attributionModel: "LAST_CLICK",
@@ -1506,7 +1529,7 @@ export function createApiServer({
         select: { id: true, name: true },
       });
       if (!campaign) return sendError(reply, 404, "campaign_not_found");
-      const [delivery, clickStats, convertedCustomers, revenueGroups] = await Promise.all([
+      const [delivery, clickStats, convertedCustomers, revenueGroups, redemptionStats, discountGroups] = await Promise.all([
         prisma.marketingCampaignDelivery.findFirst({
           where: { businessId: context.businessId, campaignId },
           select: { status: true, audienceCount: true, sentCount: true, failedCount: true, skippedCount: true, startedAt: true, finishedAt: true },
@@ -1532,9 +1555,21 @@ export function createApiServer({
           _sum: { total: true },
           _count: { _all: true },
         }),
+        prisma.campaignOfferRedemption.groupBy({
+          by: ["status"],
+          where: { businessId: context.businessId, campaignId },
+          _count: { _all: true },
+        }),
+        prisma.campaignOfferRedemption.groupBy({
+          by: ["currency"],
+          where: { businessId: context.businessId, campaignId, status: "REDEEMED" },
+          _sum: { discountAmount: true },
+          _count: { _all: true },
+        }),
       ]);
       const convertedOrders = revenueGroups.reduce((total, group) => total + (group._count?._all ?? 0), 0);
       const uniqueClicks = clickStats._count?._all ?? 0;
+      const redemptionsByStatus = new Map(redemptionStats.map((group) => [group.status, group._count?._all ?? 0]));
       return {
         campaignId: campaign.id,
         campaignName: campaign.name,
@@ -1544,6 +1579,14 @@ export function createApiServer({
         convertedCustomers,
         convertedOrders,
         conversionRate: uniqueClicks ? (convertedCustomers / uniqueClicks) * 100 : 0,
+        reservedRedemptions: redemptionsByStatus.get("RESERVED") ?? 0,
+        redeemedOffers: redemptionsByStatus.get("REDEEMED") ?? 0,
+        releasedRedemptions: redemptionsByStatus.get("RELEASED") ?? 0,
+        discountsAppliedByCurrency: discountGroups.map((group) => ({
+          currency: group.currency,
+          discountAmount: Number(group._sum?.discountAmount ?? 0),
+          redemptionCount: group._count?._all ?? 0,
+        })),
         attributionWindowDays: 7,
         attributionModel: "LAST_CLICK",
         attributedRevenueByCurrency: revenueGroups.map((group) => ({
