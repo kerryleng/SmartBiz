@@ -223,7 +223,8 @@
         if (customerId) payload.customerId = customerId;
       } else path = "inventory/adjustments";
       if (form.dataset.create === "inventory") payload.quantityChange = Number(payload.quantityChange);
-      await api(`/api/v1/businesses/${id}/${path}`, { method: "POST", body: JSON.stringify(payload) });
+      const method = form.dataset.create === "profile" ? "PATCH" : "POST";
+      await api(`/api/v1/businesses/${id}/${path}`, { method, body: JSON.stringify(payload) });
       const labels = { product: "Product saved.", customer: "Customer saved.", profile: "Business profile updated.", order: "Order created.", inventory: "Stock adjustment saved." };
       message(labels[form.dataset.create], "success");
       if (form.dataset.create === "profile") {
