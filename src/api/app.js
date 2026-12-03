@@ -2331,7 +2331,9 @@ export function createApiServer({
         ...body, businessId: context.businessId, marketingOptIn,
         marketingConsentUpdatedAt: marketingOptIn ? new Date() : null,
       },
-    }));
+    });
+    await queueSmartEvent({ businessId: context.businessId, eventKey: "customer:" + customer.id + ":created", eventType: "CUSTOMER_CREATED", title: "New customer added", body: customer.displayName || customer.firstName || "A new customer record was created", metadata: { customerId: customer.id } }, request);
+    return reply.code(201).send(customer);
   }));
 
   app.patch("/api/v1/businesses/:businessId/customers/:customerId/marketing-consent",
