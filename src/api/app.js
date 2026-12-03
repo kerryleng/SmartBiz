@@ -502,7 +502,9 @@ export function createApiServer({
       ]);
       return {
         subscription: subscription ? {
-          status: subscription.status, planCode: subscription.plan.code, planName: subscription.plan.name,
+          status: subscription.status === "ACTIVE" && subscription.currentPeriodEnd && subscription.currentPeriodEnd <= now
+            ? "EXPIRED" : subscription.status,
+          planCode: subscription.plan.code, planName: subscription.plan.name,
           billingInterval: subscription.billingInterval, priceAtSignup: subscription.priceAtSignup,
           currency: subscription.currency, currentPeriodStart: subscription.currentPeriodStart,
           currentPeriodEnd: subscription.currentPeriodEnd, cancelAtPeriodEnd: subscription.cancelAtPeriodEnd,
@@ -547,6 +549,7 @@ export function createApiServer({
         const current = await tx.subscription.findUnique({
           where: { businessId: context.businessId }, include: { plan: { select: { code: true } } },
         });
+        if (!current) return { unavailable: true };
         const ongoingEarlyAdopter = current?.earlyAdopter === true && current.plan?.code === "PRO"
           && body.planCode === "PRO" && body.billingInterval === "MONTHLY"
           && current.status === "ACTIVE" && !current.cancelAtPeriodEnd
@@ -599,12 +602,20 @@ export function createApiServer({
 
   app.post("/api/v1/businesses/:businessId/subscription/cancel",
     billingTenantRoute(roles.admin, async ({ context, reply }) => {
-      const changed = await prisma.subscription.updateMany({
-        where: { businessId: context.businessId, status: { in: ["ACTIVE", "TRIALING"] }, currentPeriodEnd: { gt: new Date() } },
-        data: { cancelAtPeriodEnd: true },
-      });
-      if (changed.count !== 1) return sendError(reply, 409, "subscription_not_active_or_period_ended");
-      return { cancelAtPeriodEnd: true };
+      const changed = await prisma.$transaction(async (tx) => {
+        const updated = await tx.subscription.updateMany({
+          where: { businessId: context.businessId, status: { in: ["ACTIVE", "TRIALING"] }, currentPeriodEnd: { gt: new Date() } },
+          data: { cancelAtPeriodEnd: true },
+        });
+        if (updated.count !== 1) return 0;
+        await tx.subscriptionInvoice.updateMany({
+          where: { businessId: context.businessId, status: "PENDING" },
+          data: { status: "VOID" },
+        });
+        return updated.count;
+      }, { isolationLevel: "Serializable" });
+      if (changed !== 1) return sendError(reply, 409, "subscription_not_active_or_period_ended");
+      return { cancelAtPeriodEnd: true, pendingInvoicesVoided: true };
     })
   );
 
@@ -648,12 +659,18 @@ export function createApiServer({
         current?.earlyAdopter === true && current.plan?.code === "PRO" && invoice.plan.code === "PRO"
         && invoice.billingInterval === "MONTHLY" && current.priceAtSignup !== null
       );
+      const samePlanRenewal = current?.planId === invoice.planId
+        && current.billingInterval === invoice.billingInterval
+        && current.status === "ACTIVE" && !current.cancelAtPeriodEnd
+        && current.currentPeriodEnd && current.currentPeriodEnd > now;
+      const periodStart = samePlanRenewal ? current.currentPeriodEnd : now;
       await tx.subscription.update({
         where: { businessId: invoice.businessId },
         data: {
           planId: invoice.planId, status: "ACTIVE", billingInterval: invoice.billingInterval,
           priceAtSignup: invoice.amount, currency: invoice.currency,
-          currentPeriodStart: now, currentPeriodEnd: addBillingPeriod(now, invoice.billingInterval),
+          currentPeriodStart: samePlanRenewal ? (current.currentPeriodStart || now) : now,
+          currentPeriodEnd: addBillingPeriod(periodStart, invoice.billingInterval),
           cancelAtPeriodEnd: false, earlyAdopter: retainEarlyAdopter,
         },
       });
