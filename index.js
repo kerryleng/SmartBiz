@@ -1,4 +1,5 @@
 import "dotenv/config";
+import { createHash } from "node:crypto";
 import { Telegraf } from "telegraf";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "./src/generated/prisma/client.js";
@@ -27,10 +28,50 @@ const adapter = new PrismaPg({ connectionString: process.env.DATABASE_URL });
 const prisma = new PrismaClient({ adapter });
 const bot = TELEGRAM_BOT_ENABLED ? new Telegraf(BOT_TOKEN) : null;
 let botStarted = false;
+let telegramBotUsername = null;
 let shuttingDown = false;
 
 if (bot) {
-  registerTelegramHandlers(bot, { webAppUrl: WEB_APP_URL });
+  registerTelegramHandlers(bot, {
+    webAppUrl: WEB_APP_URL,
+    onCustomerLink: async (telegramId, token) => {
+      const tokenHash = createHash("sha256").update(String(token)).digest("hex");
+      try {
+        return await prisma.$transaction(async (tx) => {
+          const now = new Date();
+          const link = await tx.customerTelegramLink.findFirst({
+            where: { tokenHash, usedAt: null, expiresAt: { gt: now } },
+            select: { id: true, businessId: true, customerId: true },
+          });
+          if (!link) return false;
+          const customer = await tx.customer.findFirst({
+            where: {
+              id: link.customerId, businessId: link.businessId,
+              marketingOptIn: true, telegramId: null,
+            },
+            select: { id: true },
+          });
+          if (!customer) return false;
+          const claimed = await tx.customerTelegramLink.updateMany({
+            where: { id: link.id, tokenHash, usedAt: null, expiresAt: { gt: now } },
+            data: { usedAt: now },
+          });
+          if (claimed.count !== 1) return false;
+          const attached = await tx.customer.updateMany({
+            where: {
+              id: link.customerId, businessId: link.businessId,
+              marketingOptIn: true, telegramId: null,
+            },
+            data: { telegramId: BigInt(telegramId) },
+          });
+          return attached.count === 1;
+        }, { isolationLevel: "Serializable" });
+      } catch (error) {
+        if (error?.code === "P2002" || error?.code === "P2034") return false;
+        throw error;
+      }
+    },
+  });
   bot.catch((error) => {
     console.error("[SMARTBIZ] Telegram update error:", error);
   });
@@ -40,6 +81,10 @@ const app = createApiServer({
   prisma,
   botToken: BOT_TOKEN,
   getTelegramStatus: () => botStarted ? "running" : (bot ? "starting" : "disabled"),
+  getTelegramBotUsername: () => telegramBotUsername,
+  sendTelegramMessage: bot
+    ? (chatId, text) => bot.telegram.sendMessage(chatId, text)
+    : null,
 });
 
 async function start() {
@@ -48,6 +93,12 @@ async function start() {
     console.log(`[SMARTBIZ] API server listening on ${PORT}`);
 
     if (bot) {
+      try {
+        const botInfo = await bot.telegram.getMe();
+        telegramBotUsername = botInfo.username || null;
+      } catch (error) {
+        console.error("[SMARTBIZ] Could not read Telegram bot username:", error);
+      }
       console.log("[SMARTBIZ] Starting Telegram bot polling...");
       // Telegraf's launch promise remains pending during long polling. Use the
       // onLaunch callback for readiness, and do not await the polling promise.
