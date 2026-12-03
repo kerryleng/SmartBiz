@@ -18,7 +18,7 @@ function mockPrisma({ preference = null } = {}) {
       findMany: async () => [event],
       update: async ({ data }) => { state.notificationStatus = data.status; state.outboxUpdates.push(data); return {}; },
     },
-    business: { findFirst: async () => ({ name: "Test Shop", timezone: "Asia/Phnom_Penh" }) },
+    business: { findFirst: async () => ({ name: "Test Shop", timezone: "Asia/Phnom_Penh", subscription: { status: "ACTIVE", currentPeriodEnd: null, plan: { entitlements: { featureFlags: ["telegram_notifications"] } } } }) },
     businessMember: { findMany: async () => [{ userId: "user-1", user: { id: "user-1", telegramId: 123456n } }] },
     notificationPreference: { findUnique: async () => preference },
     businessNotification: { createMany: async ({ data }) => { state.notificationRows.push(...data); return { count: data.length }; } },
