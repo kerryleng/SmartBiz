@@ -4057,7 +4057,8 @@ export function createApiServer({
       telegramEnabled: saved?.telegramEnabled ?? false, quietHoursStart: saved?.quietHoursStart ?? null,
       quietHoursEnd: saved?.quietHoursEnd ?? null, language: saved?.language ?? "en",
       eventSettings: saved?.eventSettings ?? {}, telegramLinked: Boolean(identity.telegramId),
-      telegramDeliveryAvailable: Boolean(sendTelegramMessage) && context.entitlements.featureFlags.includes("telegram_notifications"),\n      telegramEligible: context.entitlements.featureFlags.includes("telegram_notifications"),
+      telegramDeliveryAvailable: Boolean(sendTelegramMessage) && context.entitlements.featureFlags.includes("telegram_notifications"),
+      telegramEligible: context.entitlements.featureFlags.includes("telegram_notifications"),
     };
   }));
   app.put("/api/v1/businesses/:businessId/smart-alerts/preferences", tenantRoute(roles.write, async ({ context, request, reply }) => {
@@ -4068,7 +4069,8 @@ export function createApiServer({
       language: z.enum(["en", "km"]).optional(),
       eventSettings: z.record(z.string().min(1).max(64), z.boolean()).optional(),
     }).strict(), request.body);
-    if (!body) return sendError(reply, 400, "invalid_notification_preferences");\n    if (body.telegramEnabled === true && !context.entitlements.featureFlags.includes("telegram_notifications")) return sendError(reply, 402, "feature_not_in_plan", { feature: "telegram_notifications", planCode: context.subscription.plan.code, action: "upgrade_plan" });
+    if (!body) return sendError(reply, 400, "invalid_notification_preferences");
+    if (body.telegramEnabled === true && !context.entitlements.featureFlags.includes("telegram_notifications")) return sendError(reply, 402, "feature_not_in_plan", { feature: "telegram_notifications", planCode: context.subscription.plan.code, action: "upgrade_plan" });
     const saved = await prisma.notificationPreference.upsert({
       where: { businessId_userId: { businessId: context.businessId, userId: context.userId } },
       create: { businessId: context.businessId, userId: context.userId, ...body }, update: body,
@@ -4098,7 +4100,8 @@ export function createApiServer({
     return reply.code(204).send();
   }));
   app.post("/api/v1/businesses/:businessId/smart-alerts/test-telegram", tenantRoute(roles.write, async ({ context, identity, reply }) => {
-    if (!context.entitlements.featureFlags.includes("telegram_notifications")) return sendError(reply, 402, "feature_not_in_plan", { feature: "telegram_notifications", planCode: context.subscription.plan.code, action: "upgrade_plan" });\n    if (!sendTelegramMessage) return sendError(reply, 503, "telegram_delivery_unavailable");
+    if (!context.entitlements.featureFlags.includes("telegram_notifications")) return sendError(reply, 402, "feature_not_in_plan", { feature: "telegram_notifications", planCode: context.subscription.plan.code, action: "upgrade_plan" });
+    if (!sendTelegramMessage) return sendError(reply, 503, "telegram_delivery_unavailable");
     try {
       await sendTelegramMessage(String(identity.telegramId), "✅ SmartBiz test alert\\n\\nTelegram notifications are reachable from this account.");
       return { sent: true };
