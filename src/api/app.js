@@ -137,6 +137,7 @@ export function createApiServer({
   runRetentionAutomation = null,
   billingAdminToken = null,
   billingPaymentInstructions = null,
+  pilotAdminToken = null,
 }) {
   const app = Fastify({ logger: { level: "error" }, bodyLimit: 1024 * 1024 });
   let publicTrackingOrigin = null;
@@ -363,6 +364,34 @@ export function createApiServer({
 
   app.get("/app.js", async (_request, reply) => {
     const javascript = await readFile(new URL("../miniapp/app.js", import.meta.url), "utf8");
+    return reply.header("Cache-Control", "no-store").type("application/javascript; charset=utf-8").send(javascript);
+  });
+
+  app.get("/pilot", async (_request, reply) => {
+    const html = await readFile(new URL("../miniapp/pilot.html", import.meta.url), "utf8");
+    return reply
+      .header("Cache-Control", "no-store")
+      .header("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data: https:")
+      .type("text/html; charset=utf-8")
+      .send(html);
+  });
+
+  app.get("/pilot.js", async (_request, reply) => {
+    const javascript = await readFile(new URL("../miniapp/pilot.js", import.meta.url), "utf8");
+    return reply.header("Cache-Control", "no-store").type("application/javascript; charset=utf-8").send(javascript);
+  });
+
+  app.get("/pilot-admin", async (_request, reply) => {
+    const html = await readFile(new URL("../miniapp/pilot-admin.html", import.meta.url), "utf8");
+    return reply
+      .header("Cache-Control", "no-store")
+      .header("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:")
+      .type("text/html; charset=utf-8")
+      .send(html);
+  });
+
+  app.get("/pilot-admin.js", async (_request, reply) => {
+    const javascript = await readFile(new URL("../miniapp/pilot-admin.js", import.meta.url), "utf8");
     return reply.header("Cache-Control", "no-store").type("application/javascript; charset=utf-8").send(javascript);
   });
 
@@ -682,6 +711,191 @@ export function createApiServer({
     if (result.error) return sendError(reply, 409, result.error);
     return { status: "PAID", activated: result.activated === true, invoiceNumber: result.invoiceNumber };
   });
+  // Public merchant pilot interest form. Only explicit contact consent is accepted.
+  const pilotSubmissionAttempts = new Map();
+  app.post("/api/v1/public/pilot-leads", async (request, reply) => {
+    const input = request.body && typeof request.body === "object" ? request.body : {};
+    if (typeof input.website === "string" && input.website.trim()) {
+      return reply.code(202).send({ accepted: true });
+    }
+    const body = parse(z.object({
+      leadName: z.string().trim().min(2).max(120),
+      businessName: nameSchema,
+      businessType: z.enum(["RESTAURANT", "ONLINE_SELLER", "CLINIC", "OTHER"]),
+      phone: z.string().trim().regex(/^[+0-9 ()-]{7,24}$/),
+      telegramUsername: z.string().trim().regex(/^@?[A-Za-z0-9_]{5,32}$/).optional().or(z.literal("")),
+      email: z.string().trim().email().max(254).optional().or(z.literal("")),
+      province: z.string().trim().max(100).optional(),
+      preferredPlan: z.enum(["FREE", "PRO", "PRO_PLUS", "UNSURE"]).default("UNSURE"),
+      source: z.enum(["FACEBOOK", "TELEGRAM", "REFERRAL", "EVENT", "OTHER"]).default("OTHER"),
+      contactConsent: z.literal(true),
+      message: z.string().trim().max(800).optional(),
+      website: z.string().max(200).optional(),
+    }).strict(), input);
+    if (!body) return sendError(reply, 400, "invalid_pilot_submission");
+    // Rate-limit by a one-way hash of the submitted phone number; proxy IPs can be shared by many merchants.
+    const now = Date.now();
+    const key = createHash("sha256").update(body.phone.replace(/\D/g, "")).digest("hex");
+    const attempts = (pilotSubmissionAttempts.get(key) || []).filter((timestamp) => now - timestamp < 60 * 60 * 1000);
+    if (attempts.length >= 5) return sendError(reply, 429, "too_many_requests");
+    if (pilotSubmissionAttempts.size > 10000) {
+      for (const [staleKey, timestamps] of pilotSubmissionAttempts) {
+        if (!timestamps.some((timestamp) => now - timestamp < 60 * 60 * 1000)) pilotSubmissionAttempts.delete(staleKey);
+        if (pilotSubmissionAttempts.size <= 8000) break;
+      }
+    }
+    pilotSubmissionAttempts.set(key, [...attempts, now]);
+    const lead = await prisma.$transaction(async (tx) => {
+      const created = await tx.merchantPilotLead.create({
+        data: {
+          leadName: body.leadName,
+          businessName: body.businessName,
+          businessType: body.businessType,
+          phone: body.phone,
+          telegramUsername: body.telegramUsername || null,
+          email: body.email || null,
+          province: body.province || null,
+          preferredPlan: body.preferredPlan,
+          source: body.source,
+          contactConsent: true,
+          message: body.message || null,
+        },
+        select: { id: true, status: true, createdAt: true },
+      });
+      await tx.merchantPilotActivity.create({
+        data: { leadId: created.id, newStatus: "NEW", note: "Merchant submitted a pilot request.", actor: "public-pilot-form" },
+      });
+      return created;
+    });
+    return reply.code(201).send({
+      accepted: true,
+      reference: lead.id,
+      message: "Thank you. The SmartBiz team has received your pilot request.",
+    });
+  });
+
+  async function authorizePilotAdmin(request, reply) {
+    if (!pilotAdminToken) {
+      sendError(reply, 503, "pilot_admin_not_configured");
+      return false;
+    }
+    const supplied = request.headers["x-smartbiz-pilot-admin-key"];
+    if (!sameSecret(typeof supplied === "string" ? supplied : "", pilotAdminToken)) {
+      sendError(reply, 401, "unauthorized");
+      return false;
+    }
+    return true;
+  }
+
+  app.get("/api/v1/platform/pilot/dashboard", async (request, reply) => {
+    if (!await authorizePilotAdmin(request, reply)) return;
+    const [total, byStatus, byPlan, recentLeads, converted, pilotActive] = await Promise.all([
+      prisma.merchantPilotLead.count(),
+      prisma.merchantPilotLead.groupBy({ by: ["status"], _count: { _all: true } }),
+      prisma.merchantPilotLead.groupBy({ by: ["preferredPlan"], _count: { _all: true } }),
+      prisma.merchantPilotLead.findMany({
+        take: 100,
+        orderBy: { createdAt: "desc" },
+        include: { activities: { take: 5, orderBy: { createdAt: "desc" } } },
+      }),
+      prisma.merchantPilotLead.count({ where: { status: "CONVERTED" } }),
+      prisma.merchantPilotLead.count({ where: { status: "PILOT_ACTIVE" } }),
+    ]);
+    return {
+      metrics: {
+        total,
+        new: byStatus.find((row) => row.status === "NEW")?._count?._all ?? 0,
+        contacted: byStatus.find((row) => row.status === "CONTACTED")?._count?._all ?? 0,
+        demos: byStatus.find((row) => row.status === "DEMO_SCHEDULED")?._count?._all ?? 0,
+        pilotActive,
+        converted,
+        lost: byStatus.find((row) => row.status === "LOST")?._count?._all ?? 0,
+        conversionRate: total ? (converted / total) * 100 : 0,
+      },
+      byStatus: byStatus.map((row) => ({ status: row.status, count: row._count?._all ?? 0 })),
+      byPlan: byPlan.map((row) => ({ plan: row.preferredPlan, count: row._count?._all ?? 0 })),
+      leads: recentLeads,
+    };
+  });
+
+  app.patch("/api/v1/platform/pilot/leads/:leadId", async (request, reply) => {
+    if (!await authorizePilotAdmin(request, reply)) return;
+    const leadId = parse(idSchema, request.params.leadId);
+    const body = parse(z.object({
+      status: z.enum(["NEW", "CONTACTED", "DEMO_SCHEDULED", "PILOT_ACTIVE", "CONVERTED", "LOST"]).optional(),
+      preferredPlan: z.enum(["FREE", "PRO", "PRO_PLUS", "UNSURE"]).optional(),
+      adminNotes: z.string().trim().max(1500).nullable().optional(),
+      lostReason: z.string().trim().max(500).nullable().optional(),
+      merchantBusinessId: idSchema.nullable().optional(),
+    }).strict().refine((value) => Object.keys(value).length > 0), request.body);
+    if (!leadId || !body) return sendError(reply, 400, "invalid_pilot_update");
+    const current = await prisma.merchantPilotLead.findUnique({ where: { id: leadId } });
+    if (!current) return sendError(reply, 404, "pilot_lead_not_found");
+    const nextStatus = body.status || current.status;
+    const transitions = {
+      NEW: ["CONTACTED", "DEMO_SCHEDULED", "LOST"],
+      CONTACTED: ["DEMO_SCHEDULED", "PILOT_ACTIVE", "LOST"],
+      DEMO_SCHEDULED: ["CONTACTED", "PILOT_ACTIVE", "LOST"],
+      PILOT_ACTIVE: ["CONVERTED", "LOST"],
+      CONVERTED: [],
+      LOST: ["CONTACTED"],
+    };
+    if (body.status && body.status !== current.status && !transitions[current.status].includes(body.status)) {
+      return sendError(reply, 409, "invalid_pilot_stage_transition", { from: current.status, to: body.status });
+    }
+    if (nextStatus === "LOST" && !(body.lostReason || current.lostReason)) {
+      return sendError(reply, 400, "lost_reason_required");
+    }
+    const merchantBusinessId = body.merchantBusinessId === undefined ? current.merchantBusinessId : body.merchantBusinessId;
+    if (nextStatus === "CONVERTED") {
+      if (!merchantBusinessId) return sendError(reply, 400, "merchant_business_required_for_conversion");
+      const business = await prisma.business.findUnique({
+        where: { id: merchantBusinessId },
+        select: {
+          id: true,
+          subscription: { select: { status: true, currentPeriodEnd: true, plan: { select: { code: true } } } },
+        },
+      });
+      if (!business) return sendError(reply, 400, "merchant_business_not_found");
+      const subscription = business.subscription;
+      const paidPlan = ["PRO", "PRO_PLUS"].includes(subscription?.plan?.code);
+      const paidAndActive = subscription?.status === "ACTIVE"
+        && paidPlan
+        && (!subscription.currentPeriodEnd || subscription.currentPeriodEnd > new Date());
+      if (!paidAndActive) return sendError(reply, 409, "merchant_business_not_paid");
+    }
+    const now = new Date();
+    const data = {
+      ...(body.status ? { status: body.status } : {}),
+      ...(body.preferredPlan ? { preferredPlan: body.preferredPlan } : {}),
+      ...(body.adminNotes !== undefined ? { adminNotes: body.adminNotes } : {}),
+      ...(body.lostReason !== undefined ? { lostReason: body.lostReason } : {}),
+      ...(body.merchantBusinessId !== undefined ? { merchantBusinessId: body.merchantBusinessId } : {}),
+      ...(body.status === "CONTACTED" && !current.contactedAt ? { contactedAt: now } : {}),
+      ...(body.status === "DEMO_SCHEDULED" ? { demoScheduledAt: now } : {}),
+      ...(body.status === "PILOT_ACTIVE" ? { pilotStartedAt: now } : {}),
+      ...(body.status === "CONVERTED" ? { convertedAt: now, merchantBusinessId } : {}),
+      ...(body.status === "LOST" ? { lostAt: now } : {}),
+      ...(body.status === "CONTACTED" ? { lostAt: null, lostReason: null } : {}),
+    };
+    const updated = await prisma.$transaction(async (tx) => {
+      const lead = await tx.merchantPilotLead.update({ where: { id: leadId }, data });
+      if (body.status && body.status !== current.status) {
+        await tx.merchantPilotActivity.create({
+          data: {
+            leadId,
+            previousStatus: current.status,
+            newStatus: body.status,
+            note: body.lostReason || body.adminNotes || null,
+            actor: "pilot-admin",
+          },
+        });
+      }
+      return lead;
+    }, { isolationLevel: "Serializable" });
+    return updated;
+  });
+
   app.get("/api/v1/businesses/:businessId/dashboard/summary", tenantRoute(roles.read, async ({ context }) => {
     const businessId = context.businessId;
     const [productCount, customerCount, orderCount, completedOrders, inventory] = await Promise.all([

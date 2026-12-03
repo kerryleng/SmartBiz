@@ -46,6 +46,22 @@ enum SubscriptionInvoiceStatus {
   EXPIRED
 }
 
+enum MerchantPilotLeadStatus {
+  NEW
+  CONTACTED
+  DEMO_SCHEDULED
+  PILOT_ACTIVE
+  CONVERTED
+  LOST
+}
+
+enum MerchantPilotPlanInterest {
+  FREE
+  PRO
+  PRO_PLUS
+  UNSURE
+}
+
 enum ProductStatus {
   DRAFT
   ACTIVE
@@ -206,6 +222,7 @@ model Business {
   retentionAutomations CustomerRetentionAutomation[]
   retentionRuns CustomerRetentionRun[]
   retentionContacts CustomerRetentionContact[]
+  pilotLeads MerchantPilotLead[]
 
   @@index([type, isActive])
   @@index([createdByUserId])
@@ -759,6 +776,54 @@ model LoyaltyTransaction {
   @@index([businessId, accountId, createdAt])
   @@index([createdByUserId, createdAt])
 }
+model MerchantPilotLead {
+  id                  String                    @id @default(cuid())
+  leadName            String
+  businessName        String
+  businessType        BusinessType
+  phone               String
+  telegramUsername    String?
+  email               String?
+  province            String?
+  preferredPlan       MerchantPilotPlanInterest @default(UNSURE)
+  source              String                    @default("PILOT_LANDING_PAGE")
+  status              MerchantPilotLeadStatus   @default(NEW)
+  contactConsent      Boolean                   @default(false)
+  message             String?
+  adminNotes          String?
+  lostReason          String?
+  merchantBusinessId  String?
+  contactedAt         DateTime?
+  demoScheduledAt     DateTime?
+  pilotStartedAt      DateTime?
+  convertedAt         DateTime?
+  lostAt              DateTime?
+  createdAt           DateTime                  @default(now())
+  updatedAt           DateTime                  @updatedAt
+
+  merchantBusiness Business?               @relation(fields: [merchantBusinessId], references: [id], onDelete: SetNull)
+  activities       MerchantPilotActivity[]
+
+  @@index([status, createdAt])
+  @@index([preferredPlan, status])
+  @@index([phone])
+  @@index([merchantBusinessId])
+}
+
+model MerchantPilotActivity {
+  id             String                  @id @default(cuid())
+  leadId         String
+  previousStatus MerchantPilotLeadStatus?
+  newStatus      MerchantPilotLeadStatus
+  note           String?
+  actor          String                  @default("pilot-admin")
+  createdAt      DateTime                @default(now())
+
+  lead MerchantPilotLead @relation(fields: [leadId], references: [id], onDelete: Cascade)
+
+  @@index([leadId, createdAt])
+}
+
 model CampaignOfferRedemption {
   id                    String                         @id @default(cuid())
   businessId            String

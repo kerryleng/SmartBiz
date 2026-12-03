@@ -113,6 +113,7 @@ const app = createApiServer({
   runRetentionAutomation: retentionRunner.runAutomationById,
   billingAdminToken: process.env.SMARTBIZ_BILLING_ADMIN_TOKEN || null,
   billingPaymentInstructions: process.env.SMARTBIZ_PAYMENT_INSTRUCTIONS || null,
+  pilotAdminToken: process.env.SMARTBIZ_PILOT_ADMIN_TOKEN || null,
 });
 
 async function start() {

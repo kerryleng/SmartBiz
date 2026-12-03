@@ -47,6 +47,7 @@ test("merchant onboarding and tenant workflows persist safely in PostgreSQL", as
     getTelegramBotUsername: () => "SmartBizIntegrationBot",
     billingAdminToken: "integration-billing-secret",
     billingPaymentInstructions: "Test bank transfer instructions",
+    pilotAdminToken: "integration-pilot-secret",
     trackingBaseUrl: "https://smartbiz-staging.onrender.com",
     sendTelegramMessage: mockTelegramSender,
     runRetentionAutomation: retentionRunner.runAutomationById,
@@ -124,6 +125,81 @@ test("merchant onboarding and tenant workflows persist safely in PostgreSQL", as
     assert.equal(activatedSubscription.plan.code, "PRO");
     assert.equal(activatedSubscription.earlyAdopter, true);
     assert.equal(Number(activatedSubscription.priceAtSignup), 5);
+
+    const pilotSubmission = await app.inject({
+      method: "POST",
+      url: "/api/v1/public/pilot-leads",
+      payload: {
+        leadName: "Pilot Owner",
+        businessName: "Pilot Coffee House",
+        businessType: "RESTAURANT",
+        phone: "+85512345678",
+        telegramUsername: "@pilotowner",
+        province: "Phnom Penh",
+        preferredPlan: "PRO",
+        source: "REFERRAL",
+        contactConsent: true,
+        message: "Need customer retention and daily sales visibility.",
+      },
+    });
+    assert.equal(pilotSubmission.statusCode, 201, pilotSubmission.body);
+    const pilotLeadId = pilotSubmission.json().reference;
+    const noPilotAuth = await app.inject({
+      method: "GET", url: "/api/v1/platform/pilot/dashboard",
+    });
+    assert.equal(noPilotAuth.statusCode, 401);
+
+    const invalidPilotConsent = await app.inject({
+      method: "POST", url: "/api/v1/public/pilot-leads",
+      payload: {
+        leadName: "No Consent", businessName: "Another Shop", businessType: "ONLINE_SELLER",
+        phone: "012345678", contactConsent: false,
+      },
+    });
+    assert.equal(invalidPilotConsent.statusCode, 400);
+
+    const pilotDashboard = await app.inject({
+      method: "GET", url: "/api/v1/platform/pilot/dashboard",
+      headers: { "x-smartbiz-pilot-admin-key": "integration-pilot-secret" },
+    });
+    assert.equal(pilotDashboard.statusCode, 200, pilotDashboard.body);
+    assert.ok(pilotDashboard.json().metrics.total >= 1);
+    assert.equal(pilotDashboard.json().metrics.new >= 1, true);
+
+    for (const status of ["CONTACTED", "DEMO_SCHEDULED", "PILOT_ACTIVE"]) {
+      const updatedLead = await app.inject({
+        method: "PATCH",
+        url: "/api/v1/platform/pilot/leads/" + pilotLeadId,
+        headers: { "x-smartbiz-pilot-admin-key": "integration-pilot-secret" },
+        payload: { status },
+      });
+      assert.equal(updatedLead.statusCode, 200, updatedLead.body);
+      assert.equal(updatedLead.json().status, status);
+    }
+    const freeBusinessConversion = await app.inject({
+      method: "PATCH",
+      url: "/api/v1/platform/pilot/leads/" + pilotLeadId,
+      headers: { "x-smartbiz-pilot-admin-key": "integration-pilot-secret" },
+      payload: { status: "CONVERTED", merchantBusinessId: businessA.businessId },
+    });
+    assert.equal(freeBusinessConversion.statusCode, 409);
+    assert.equal(freeBusinessConversion.json().error, "merchant_business_not_paid");
+
+    const convertedPilotLead = await app.inject({
+      method: "PATCH",
+      url: "/api/v1/platform/pilot/leads/" + pilotLeadId,
+      headers: { "x-smartbiz-pilot-admin-key": "integration-pilot-secret" },
+      payload: { status: "CONVERTED", merchantBusinessId: businessB.businessId, adminNotes: "Paid Pro pilot verified." },
+    });
+    assert.equal(convertedPilotLead.statusCode, 200, convertedPilotLead.body);
+    assert.equal(convertedPilotLead.json().status, "CONVERTED");
+    const conversionDashboard = await app.inject({
+      method: "GET", url: "/api/v1/platform/pilot/dashboard",
+      headers: { "x-smartbiz-pilot-admin-key": "integration-pilot-secret" },
+    });
+    assert.equal(conversionDashboard.json().metrics.converted, 1);
+    const pilotActivities = await prisma.merchantPilotActivity.findMany({ where: { leadId: pilotLeadId } });
+    assert.equal(pilotActivities.length, 5);
 
     const cancellation = await app.inject({
       method: "POST", url: "/api/v1/businesses/" + businessB.businessId + "/subscription/cancel", headers: otherHeaders, payload: {},
