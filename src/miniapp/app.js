@@ -111,8 +111,13 @@
       const status = node("select"); status.id = "product-status"; status.name = "status";
       [["DRAFT","Draft"],["ACTIVE","Active"]].forEach(([value,label]) => { const option=node("option",label); option.value=value; status.append(option); });
       form.append(statusLabel,status);
+      const trackLabel = node("label", "Track inventory for this product");
+      trackLabel.htmlFor = "product-track-inventory";
+      const trackInventory = node("input"); trackInventory.id = "product-track-inventory";
+      trackInventory.name = "trackInventory"; trackInventory.type = "checkbox";
+      form.append(trackLabel, trackInventory);
       const submit = node("button", "Save product", "primary"); submit.type = "submit"; form.append(submit);
-      root.append(form, listPanel("Products", records, (x) => x.name, (x) => `${state.business.currency} ${x.price} · ${x.status}`));
+      root.append(form, listPanel("Products", records, (x) => x.name, (x) => `${state.business.currency} ${x.price} · ${x.status} · ${x.trackInventory ? "Inventory tracked" : "Not tracked"}`));
     } else if (state.view === "customers") {
       const records = await api(base + "/customers");
       const form = node("form", undefined, "panel");
@@ -340,22 +345,95 @@
       });
       root.append(form, paymentsPanel);
     } else if (state.view === "inventory") {
-      const [records, products] = await Promise.all([api(base + "/inventory"), api(base + "/products")]);
-      const form = node("form", undefined, "panel"); form.dataset.create = "inventory";
-      form.append(node("h2", "Adjust stock"));
-      const productLabel = node("label", "Product"); productLabel.htmlFor = "stock-product";
+      const [records, products, movements] = await Promise.all([
+        api(base + "/inventory"), api(base + "/products"), api(base + "/inventory/movements?limit=30"),
+      ]);
+      const trackedProducts = products.filter((product) => product.trackInventory);
+      const inventoryByProduct = new Map(records.map((record) => [record.productId, record]));
+      const adjustment = node("form", undefined, "panel");
+      adjustment.dataset.create = "inventory";
+      adjustment.append(node("h2", "Adjust stock"));
+      if (!trackedProducts.length) adjustment.append(node("p", "Enable inventory tracking when adding a product before recording stock."));
+      const productLabel = node("label", "Tracked product"); productLabel.htmlFor = "stock-product";
       const productSelect = node("select"); productSelect.id = "stock-product"; productSelect.name = "productId"; productSelect.required = true;
-      products.forEach((product) => { const option=node("option",product.name); option.value=product.id; productSelect.append(option); });
+      trackedProducts.forEach((product) => {
+        const option = node("option", product.name); option.value = product.id; productSelect.append(option);
+      });
       const quantityLabel = node("label", "Quantity change (+ add, − remove)"); quantityLabel.htmlFor = "stock-quantity";
-      const quantity = node("input"); quantity.id = "stock-quantity"; quantity.name = "quantityChange"; quantity.type = "number"; quantity.step = "0.001"; quantity.required = true;
-      const typeLabel = node("label", "Reason type"); typeLabel.htmlFor = "stock-type";
+      const quantity = node("input"); quantity.id = "stock-quantity"; quantity.name = "quantityChange";
+      quantity.type = "number"; quantity.step = "0.001"; quantity.required = true;
+      const unitLabel = node("label", "Stock unit"); unitLabel.htmlFor = "stock-unit";
+      const unit = node("input"); unit.id = "stock-unit"; unit.name = "unit"; unit.type = "text";
+      unit.maxLength = 30;
+      const syncUnit = () => { unit.value = inventoryByProduct.get(productSelect.value)?.unit || "unit"; };
+      productSelect.addEventListener("change", syncUnit);
+      syncUnit();
+      const typeLabel = node("label", "Movement type"); typeLabel.htmlFor = "stock-type";
       const type = node("select"); type.id = "stock-type"; type.name = "type";
-      [["OPENING","Opening stock"],["PURCHASE","Purchase"],["ADJUSTMENT","Adjustment"],["RETURN","Return"],["WASTE","Waste"]].forEach(([value,label])=>{const option=node("option",label);option.value=value;type.append(option);});
+      [["OPENING","Opening stock"],["PURCHASE","Purchase"],["ADJUSTMENT","Adjustment"],["RETURN","Return"],["WASTE","Waste"]]
+        .forEach(([value,label]) => { const option = node("option",label); option.value = value; type.append(option); });
       const reasonLabel = node("label", "Note (optional)"); reasonLabel.htmlFor = "stock-reason";
       const reason = node("input"); reason.id = "stock-reason"; reason.name = "reason"; reason.type = "text"; reason.maxLength = 500;
-      const submit = node("button", "Save stock adjustment", "primary"); submit.type = "submit"; if (!products.length) submit.disabled = true;
-      form.append(productLabel,productSelect,quantityLabel,quantity,typeLabel,type,reasonLabel,reason,submit);
-      root.append(form, listPanel("Inventory", records, (x) => x.product?.name || x.productName || x.id, (x) => `${x.quantity} ${x.unit || "unit"}`));
+      const saveAdjustment = node("button", "Save stock adjustment", "primary"); saveAdjustment.type = "submit";
+      if (!trackedProducts.length) saveAdjustment.disabled = true;
+      adjustment.append(productLabel,productSelect,quantityLabel,quantity,unitLabel,unit,typeLabel,type,reasonLabel,reason,saveAdjustment);
+
+      const thresholds = node("form", undefined, "panel");
+      thresholds.dataset.create = "inventory-threshold";
+      thresholds.append(node("h2", "Low-stock alert"));
+      const thresholdProductLabel = node("label", "Product"); thresholdProductLabel.htmlFor = "threshold-product";
+      const thresholdProduct = node("select"); thresholdProduct.id = "threshold-product"; thresholdProduct.name = "productId";
+      thresholdProduct.required = true;
+      trackedProducts.forEach((product) => {
+        const option = node("option", product.name); option.value = product.id; thresholdProduct.append(option);
+      });
+      const thresholdLabel = node("label", "Alert when stock reaches (leave blank to disable)");
+      thresholdLabel.htmlFor = "low-stock-at";
+      const threshold = node("input"); threshold.id = "low-stock-at"; threshold.name = "lowStockAt";
+      threshold.type = "number"; threshold.min = "0"; threshold.step = "0.001";
+      const saveThreshold = node("button", "Save alert threshold", "primary"); saveThreshold.type = "submit";
+      if (!trackedProducts.length) saveThreshold.disabled = true;
+      const syncThreshold = () => {
+        const current = inventoryByProduct.get(thresholdProduct.value);
+        threshold.value = current?.lowStockAt === null || current?.lowStockAt === undefined ? "" : String(current.lowStockAt);
+      };
+      thresholdProduct.addEventListener("change", syncThreshold);
+      syncThreshold();
+      thresholds.append(thresholdProductLabel,thresholdProduct,thresholdLabel,threshold,saveThreshold);
+
+      const stockPanel = node("section", undefined, "panel");
+      stockPanel.append(node("h2", "Current stock"));
+      if (!records.length) stockPanel.append(node("p", "No stock records yet. Add opening stock to start tracking."));
+      records.forEach((record) => {
+        const card = node("article", undefined, "item");
+        const heading = node("div", undefined, "order-heading");
+        heading.append(node("strong", record.product?.name || record.productId, "order-number"));
+        if (record.lowStock) heading.append(node("span", "LOW STOCK", "low-stock-badge"));
+        card.append(heading);
+        card.append(node("strong", `${Number(record.quantity).toFixed(3)} ${record.unit || "unit"}`, "order-total"));
+        card.append(node("small", record.lowStockAt === null
+          ? "No low-stock threshold configured"
+          : `Alert threshold: ${Number(record.lowStockAt).toFixed(3)} ${record.unit || "unit"}`, "order-history"));
+        if (record.product?.sku) card.append(node("small", `SKU: ${record.product.sku}`, "order-history"));
+        stockPanel.append(card);
+      });
+
+      const movementPanel = node("section", undefined, "panel");
+      movementPanel.append(node("h2", "Recent stock movements"));
+      if (!movements.length) movementPanel.append(node("p", "No stock movements recorded yet."));
+      const movementNames = { OPENING: "Opening", PURCHASE: "Purchase", SALE: "Order sale", ADJUSTMENT: "Adjustment", RETURN: "Return", WASTE: "Waste" };
+      movements.forEach((movement) => {
+        const row = node("article", undefined, "item");
+        const heading = node("div", undefined, "order-heading");
+        heading.append(node("strong", movement.product?.name || movement.productId));
+        heading.append(node("span", movementNames[movement.type] || movement.type, "muted"));
+        row.append(heading);
+        row.append(node("strong", `${Number(movement.quantity) > 0 ? "+" : ""}${Number(movement.quantity).toFixed(3)}`, "order-total"));
+        if (movement.reason) row.append(node("small", movement.reason, "order-history"));
+        if (movement.createdAt) row.append(node("small", new Date(movement.createdAt).toLocaleString(), "order-history"));
+        movementPanel.append(row);
+      });
+      root.append(adjustment, thresholds, stockPanel, movementPanel);
     } else if (state.view === "profile") {
       const profile = await api(base + "/profile");
       const panel = node("form", undefined, "panel");
@@ -397,9 +475,16 @@
       let payload = Object.fromEntries([...values.entries()].map(([key, value]) => [key, String(value).trim()]).filter(([, value]) => value !== ""));
       const id = encodeURIComponent(state.business.businessId);
       let path;
-      if (form.dataset.create === "product") path = "products";
-      else if (form.dataset.create === "customer") path = "customers";
-      else if (form.dataset.create === "profile") {
+      if (form.dataset.create === "product") {
+        path = "products";
+        payload.trackInventory = values.get("trackInventory") === "on";
+      } else if (form.dataset.create === "customer") path = "customers";
+      else if (form.dataset.create === "inventory-threshold") {
+        const productId = encodeURIComponent(String(values.get("productId") || ""));
+        path = `inventory/${productId}/threshold`;
+        const thresholdValue = String(values.get("lowStockAt") || "").trim();
+        payload = { lowStockAt: thresholdValue === "" ? null : Number(thresholdValue) };
+      } else if (form.dataset.create === "profile") {
         path = "profile";
         for (const key of ["phone","email","address"]) if (!(key in payload)) payload[key] = null;
       } else if (form.dataset.create === "order") {
@@ -414,9 +499,9 @@
         payload.amount = Number(payload.amount);
       } else path = "inventory/adjustments";
       if (form.dataset.create === "inventory") payload.quantityChange = Number(payload.quantityChange);
-      const method = form.dataset.create === "profile" ? "PATCH" : "POST";
+      const method = ["profile", "inventory-threshold"].includes(form.dataset.create) ? "PATCH" : "POST";
       await api(`/api/v1/businesses/${id}/${path}`, { method, body: JSON.stringify(payload) });
-      const labels = { product: "Product saved.", customer: "Customer saved.", profile: "Business profile updated.", order: "Order created.", inventory: "Stock adjustment saved.", payment: "Payment recorded as pending." };
+      const labels = { product: "Product saved.", customer: "Customer saved.", profile: "Business profile updated.", order: "Order created.", inventory: "Stock adjustment saved.", "inventory-threshold": "Low-stock alert saved.", payment: "Payment recorded as pending." };
       message(labels[form.dataset.create], "success");
       if (form.dataset.create === "profile") {
         state.business.name = payload.name;

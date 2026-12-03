@@ -97,6 +97,14 @@ test("merchant onboarding and tenant workflows persist safely in PostgreSQL", as
     assert.equal(orderResponse.json().currency, "KHR");
     assert.equal(orderResponse.json().items.length, 1);
     assert.equal(orderResponse.json().status, "PENDING");
+    const openingStock = await app.inject({
+      method: "POST",
+      url: `/api/v1/businesses/${businessA.businessId}/inventory/adjustments`,
+      headers: ownerHeaders,
+      payload: { productId: product.id, quantityChange: 10, type: "OPENING", unit: "cup" },
+    });
+    assert.equal(openingStock.statusCode, 200, openingStock.body);
+    assert.equal(Number(openingStock.json().quantity), 10);
     const createdOrderHistory = await prisma.orderStatusHistory.findMany({
       where: { businessId: businessA.businessId, orderId: orderResponse.json().id },
       orderBy: { createdAt: "asc" },
@@ -122,6 +130,16 @@ test("merchant onboarding and tenant workflows persist safely in PostgreSQL", as
     assert.deepEqual(fullOrderHistory.map((entry) => entry.newStatus), [
       "PENDING", "CONFIRMED", "PREPARING", "READY", "COMPLETED",
     ]);
+    const completedInventory = await prisma.inventoryItem.findUnique({
+      where: { businessId_productId: { businessId: businessA.businessId, productId: product.id } },
+    });
+    assert.equal(Number(completedInventory.quantity), 8);
+    const saleMovements = await prisma.inventoryMovement.findMany({
+      where: { businessId: businessA.businessId, productId: product.id, referenceId: orderResponse.json().id },
+    });
+    assert.equal(saleMovements.length, 1);
+    assert.equal(saleMovements[0].type, "SALE");
+    assert.equal(Number(saleMovements[0].quantity), -2);
     const completedSummary = await app.inject({
       method: "GET",
       url: `/api/v1/businesses/${businessA.businessId}/dashboard/summary`,
@@ -197,24 +215,54 @@ test("merchant onboarding and tenant workflows persist safely in PostgreSQL", as
     });
     assert.equal(crossCategoryProduct.statusCode, 400);
 
+    const threshold = await app.inject({
+      method: "PATCH",
+      url: `/api/v1/businesses/${businessA.businessId}/inventory/${product.id}/threshold`,
+      headers: ownerHeaders,
+      payload: { lowStockAt: 5 },
+    });
+    assert.equal(threshold.statusCode, 200, threshold.body);
+    assert.equal(Number(threshold.json().lowStockAt), 5);
+    const inventoryList = await app.inject({
+      method: "GET", url: `/api/v1/businesses/${businessA.businessId}/inventory`, headers: ownerHeaders,
+    });
+    assert.equal(inventoryList.statusCode, 200);
+    assert.equal(inventoryList.json()[0].lowStock, false);
     const adjustment = await app.inject({
       method: "POST", url: `/api/v1/businesses/${businessA.businessId}/inventory/adjustments`,
-      headers: ownerHeaders, payload: { productId: product.id, quantityChange: 10, type: "OPENING" },
+      headers: ownerHeaders, payload: { productId: product.id, quantityChange: 10, type: "PURCHASE" },
     });
     assert.equal(adjustment.statusCode, 200, adjustment.body);
-    assert.equal(Number(adjustment.json().quantity), 10);
+    assert.equal(Number(adjustment.json().quantity), 18);
+    const alertThreshold = await app.inject({
+      method: "PATCH",
+      url: `/api/v1/businesses/${businessA.businessId}/inventory/${product.id}/threshold`,
+      headers: ownerHeaders,
+      payload: { lowStockAt: 18 },
+    });
+    assert.equal(alertThreshold.statusCode, 200);
+    const lowStockList = await app.inject({
+      method: "GET", url: `/api/v1/businesses/${businessA.businessId}/inventory`, headers: ownerHeaders,
+    });
+    assert.equal(lowStockList.json()[0].lowStock, true);
     const movements = await prisma.inventoryMovement.findMany({ where: { businessId: businessA.businessId, productId: product.id } });
-    assert.equal(movements.length, 1);
-    assert.equal(Number(movements[0].quantity), 10);
+    assert.equal(movements.length, 3);
+    assert.deepEqual(movements.map((movement) => movement.type).sort(), ["OPENING", "PURCHASE", "SALE"].sort());
+    const movementList = await app.inject({
+      method: "GET", url: `/api/v1/businesses/${businessA.businessId}/inventory/movements?limit=20`,
+      headers: ownerHeaders,
+    });
+    assert.equal(movementList.statusCode, 200);
+    assert.equal(movementList.json().length, 3);
 
     const negativeStock = await app.inject({
       method: "POST", url: `/api/v1/businesses/${businessA.businessId}/inventory/adjustments`,
-      headers: ownerHeaders, payload: { productId: product.id, quantityChange: -11, type: "ADJUSTMENT" },
+      headers: ownerHeaders, payload: { productId: product.id, quantityChange: -19, type: "ADJUSTMENT" },
     });
     assert.equal(negativeStock.statusCode, 409);
     assert.equal(Number((await prisma.inventoryItem.findUnique({
       where: { businessId_productId: { businessId: businessA.businessId, productId: product.id } },
-    })).quantity), 10);
+    })).quantity), 18);
 
     const staffWrite = await app.inject({
       method: "POST", url: `/api/v1/businesses/${businessA.businessId}/products`,

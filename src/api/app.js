@@ -105,6 +105,7 @@ export function createApiServer({ prisma, botToken, getTelegramStatus = () => "s
         if (error?.code === "P2002") return sendError(reply, 409, "duplicate_record");
         if (error?.code === "P2003" || error?.code === "P2025") return sendError(reply, 400, "invalid_reference");
         if (error?.code === "STOCK_NEGATIVE") return sendError(reply, 409, "insufficient_stock");
+        if (error?.code === "INVENTORY_NOT_ENABLED") return sendError(reply, 409, "inventory_not_enabled");
         if (error?.code === "P2034") return sendError(reply, 409, "concurrent_update_retry");
         if (error?.code === "PAYMENT_EXCEEDS_BALANCE") return sendError(reply, 409, "payment_exceeds_balance");
         if (error?.code === "PAYMENT_ORDER_CANCELED") return sendError(reply, 409, "payment_order_canceled");
@@ -453,6 +454,50 @@ export function createApiServer({ prisma, botToken, getTelegramStatus = () => "s
         if (changed.count !== 1) {
           throw Object.assign(new Error("Order changed concurrently."), { code: "P2034" });
         }
+
+        // Deduct tracked products only when an order first reaches COMPLETED.
+        // The conditional stock update and order transition share this transaction,
+        // so concurrent completion attempts cannot double-deduct inventory.
+        if (body.status === "COMPLETED") {
+          const orderItems = await tx.orderItem.findMany({
+            where: { businessId: context.businessId, orderId },
+            select: {
+              productId: true,
+              productName: true,
+              quantity: true,
+              product: { select: { trackInventory: true } },
+            },
+          });
+          for (const item of orderItems) {
+            if (!item.productId || !item.product?.trackInventory) continue;
+            const quantity = Number(item.quantity);
+            const stockChange = await tx.inventoryItem.updateMany({
+              where: {
+                businessId: context.businessId,
+                productId: item.productId,
+                quantity: { gte: quantity.toFixed(3) },
+              },
+              data: { quantity: { decrement: quantity.toFixed(3) } },
+            });
+            if (stockChange.count !== 1) {
+              throw Object.assign(
+                new Error(`Insufficient stock for ${item.productName}.`),
+                { code: "STOCK_NEGATIVE" },
+              );
+            }
+            await tx.inventoryMovement.create({
+              data: {
+                businessId: context.businessId,
+                productId: item.productId,
+                type: "SALE",
+                quantity: (-quantity).toFixed(3),
+                reason: `Order ${orderId} completed`,
+                referenceId: orderId,
+              },
+            });
+          }
+        }
+
         await tx.orderStatusHistory.create({
           data: {
             businessId: context.businessId,
@@ -689,32 +734,121 @@ export function createApiServer({ prisma, botToken, getTelegramStatus = () => "s
     return reply.code(201).send(booking);
   }));
 
-  app.get("/api/v1/businesses/:businessId/inventory", tenantRoute(roles.read, async ({ context }) =>
-    prisma.inventoryItem.findMany({ where: { businessId: context.businessId }, include: { product: { select: { id: true, name: true, sku: true } } }, orderBy: { updatedAt: "desc" } })
-  ));
+  app.get("/api/v1/businesses/:businessId/inventory", tenantRoute(roles.read, async ({ context }) => {
+    const items = await prisma.inventoryItem.findMany({
+      where: { businessId: context.businessId },
+      include: { product: { select: { id: true, name: true, sku: true, trackInventory: true, status: true } } },
+      orderBy: { updatedAt: "desc" },
+    });
+    return items.map((item) => ({
+      ...item,
+      lowStock: item.lowStockAt !== null && Number(item.quantity) <= Number(item.lowStockAt),
+    }));
+  }));
+
+  app.get("/api/v1/businesses/:businessId/inventory/movements", tenantRoute(roles.read, async ({ request, context, reply }) => {
+    const query = parse(z.object({
+      productId: idSchema.optional(),
+      limit: z.coerce.number().int().min(1).max(100).default(50),
+    }).strict(), request.query);
+    if (!query) return sendError(reply, 400, "invalid_query");
+    return prisma.inventoryMovement.findMany({
+      where: {
+        businessId: context.businessId,
+        ...(query.productId ? { productId: query.productId } : {}),
+      },
+      include: { product: { select: { id: true, name: true, sku: true } } },
+      orderBy: { createdAt: "desc" },
+      take: query.limit,
+    });
+  }));
+
+  app.patch("/api/v1/businesses/:businessId/inventory/:productId/threshold", tenantRoute(roles.write, async ({ request, context, reply }) => {
+    const productId = parse(idSchema, request.params.productId);
+    const body = parse(z.object({
+      lowStockAt: z.number().finite().min(0).max(100000000).nullable(),
+    }).strict(), request.body);
+    if (!productId || !body) return sendError(reply, 400, "invalid_request");
+    const product = await prisma.product.findFirst({
+      where: { id: productId, businessId: context.businessId },
+      select: { id: true, trackInventory: true },
+    });
+    if (!product) return sendError(reply, 404, "product_not_found");
+    if (!product.trackInventory) return sendError(reply, 409, "inventory_not_enabled");
+    return prisma.inventoryItem.upsert({
+      where: { businessId_productId: { businessId: context.businessId, productId } },
+      create: {
+        businessId: context.businessId, productId, quantity: "0.000",
+        unit: "unit", lowStockAt: body.lowStockAt,
+      },
+      update: { lowStockAt: body.lowStockAt },
+      include: { product: { select: { id: true, name: true, sku: true, trackInventory: true, status: true } } },
+    });
+  }));
+
   app.post("/api/v1/businesses/:businessId/inventory/adjustments", tenantRoute(roles.write, async ({ request, context, reply }) => {
     const body = parse(z.object({
-      productId: idSchema, quantityChange: z.coerce.number().finite().min(-100000000).max(100000000).refine((n) => n !== 0),
+      productId: idSchema,
+      quantityChange: z.coerce.number().finite().min(-100000000).max(100000000).refine((n) => n !== 0)
+        .refine((n) => Number.isFinite(n * 1000) && Math.abs(n * 1000 - Math.round(n * 1000)) < 0.000001),
       type: z.enum(["OPENING", "PURCHASE", "ADJUSTMENT", "RETURN", "WASTE"]),
-      unit: z.string().trim().min(1).max(30).default("unit"), reason: z.string().max(500).optional(),
+      unit: z.string().trim().min(1).max(30).default("unit"),
+      reason: z.string().trim().max(500).optional(),
     }).strict(), request.body);
     if (!body) return sendError(reply, 400, "invalid_request");
+    if (["OPENING", "PURCHASE", "RETURN"].includes(body.type) && body.quantityChange < 0) {
+      return sendError(reply, 400, "invalid_adjustment_direction");
+    }
+    if (body.type === "WASTE" && body.quantityChange > 0) {
+      return sendError(reply, 400, "invalid_adjustment_direction");
+    }
+
     const result = await prisma.$transaction(async (tx) => {
-      const product = await tx.product.findFirst({ where: { id: body.productId, businessId: context.businessId }, select: { id: true } });
+      const product = await tx.product.findFirst({
+        where: { id: body.productId, businessId: context.businessId },
+        select: { id: true, trackInventory: true },
+      });
       if (!product) throw Object.assign(new Error("Invalid product"), { code: "P2003" });
-      const existing = await tx.inventoryItem.findUnique({ where: { businessId_productId: { businessId: context.businessId, productId: body.productId } } });
-      const next = Number(existing?.quantity ?? 0) + body.quantityChange;
-      if (next < 0) throw Object.assign(new Error("Insufficient stock"), { code: "STOCK_NEGATIVE" });
-      const item = await tx.inventoryItem.upsert({
-        where: { businessId_productId: { businessId: context.businessId, productId: body.productId } },
-        create: { businessId: context.businessId, productId: body.productId, quantity: next.toFixed(3), unit: body.unit },
-        update: { quantity: next.toFixed(3), unit: body.unit },
+      if (!product.trackInventory) throw Object.assign(new Error("Inventory tracking is not enabled."), { code: "INVENTORY_NOT_ENABLED" });
+
+      const where = { businessId: context.businessId, productId: body.productId };
+      await tx.inventoryItem.upsert({
+        where: { businessId_productId: where },
+        create: { ...where, quantity: "0.000", unit: body.unit },
+        update: {},
+      });
+
+      const amount = Math.abs(body.quantityChange).toFixed(3);
+      const changed = await tx.inventoryItem.updateMany({
+        where: {
+          ...where,
+          ...(body.quantityChange < 0 ? { quantity: { gte: amount } } : {}),
+        },
+        data: {
+          quantity: body.quantityChange < 0 ? { decrement: amount } : { increment: amount },
+          unit: body.unit,
+        },
+      });
+      if (changed.count !== 1) {
+        if (body.quantityChange < 0) {
+          throw Object.assign(new Error("Insufficient stock"), { code: "STOCK_NEGATIVE" });
+        }
+        throw Object.assign(new Error("Stock changed concurrently."), { code: "P2034" });
+      }
+      const item = await tx.inventoryItem.findUnique({
+        where: { businessId_productId: where },
+        include: { product: { select: { id: true, name: true, sku: true, trackInventory: true, status: true } } },
       });
       await tx.inventoryMovement.create({ data: {
-        businessId: context.businessId, productId: body.productId, type: body.type,
-        quantity: body.quantityChange.toFixed(3), reason: body.reason,
+        ...where,
+        type: body.type,
+        quantity: body.quantityChange.toFixed(3),
+        reason: body.reason || null,
       } });
-      return item;
+      return {
+        ...item,
+        lowStock: item.lowStockAt !== null && Number(item.quantity) <= Number(item.lowStockAt),
+      };
     }, { isolationLevel: "Serializable" });
     return reply.code(200).send(result);
   }));

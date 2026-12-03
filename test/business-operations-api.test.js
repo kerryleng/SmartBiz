@@ -207,12 +207,13 @@ test("product creation assigns the authenticated tenant and validates input", as
     assert.equal(data.businessId, "tenant-one");
     assert.equal(data.name, "Coffee");
     assert.equal(data.price, "2.50");
+    assert.equal(data.trackInventory, true);
     return { id: "product-new", ...data };
   } };
   const app = createApiServer({ prisma, botToken: token });
   const response = await app.inject({
     method: "POST", url: "/api/v1/businesses/tenant-one/products", headers,
-    payload: { name: "Coffee", price: 2.5, status: "ACTIVE" },
+    payload: { name: "Coffee", price: 2.5, status: "ACTIVE", trackInventory: true },
   });
   assert.equal(response.statusCode, 201);
   assert.equal(response.json().businessId, "tenant-one");
@@ -577,5 +578,206 @@ test("only owners and admins may record a payment as refunded", async () => {
   });
   assert.equal(response.statusCode, 403);
   assert.equal(response.json().error, "refund_admin_only");
+  await app.close();
+});
+
+
+test("completing an order deducts tracked stock and records a SALE movement once", async () => {
+  const prisma = basePrisma();
+  let stockUpdateArgs;
+  let movementArgs;
+  let historyArgs;
+  prisma.order = { findFirst: async ({ where }) => {
+    assert.deepEqual(where, { id: "order-a", businessId: "tenant-one" });
+    return { id: "order-a", status: "READY" };
+  } };
+  prisma.$transaction = async (callback, options) => {
+    assert.deepEqual(options, { isolationLevel: "Serializable" });
+    return callback({
+      order: {
+        updateMany: async (args) => {
+          assert.deepEqual(args, {
+            where: { id: "order-a", businessId: "tenant-one", status: "READY" },
+            data: { status: "COMPLETED" },
+          });
+          return { count: 1 };
+        },
+        findFirst: async () => ({ id: "order-a", businessId: "tenant-one", status: "COMPLETED" }),
+      },
+      orderItem: {
+        findMany: async ({ where }) => {
+          assert.deepEqual(where, { businessId: "tenant-one", orderId: "order-a" });
+          return [
+            { productId: "product-tracked", productName: "Coffee", quantity: "2.000", product: { trackInventory: true } },
+            { productId: "product-untracked", productName: "Cake", quantity: "1.000", product: { trackInventory: false } },
+          ];
+        },
+      },
+      inventoryItem: {
+        updateMany: async (args) => {
+          stockUpdateArgs = args;
+          return { count: 1 };
+        },
+      },
+      inventoryMovement: {
+        create: async (args) => { movementArgs = args; return { id: "movement-sale", ...args.data }; },
+      },
+      orderStatusHistory: {
+        create: async (args) => { historyArgs = args; return args.data; },
+      },
+    });
+  };
+  const app = createApiServer({ prisma, botToken: token });
+  const response = await app.inject({
+    method: "PATCH", url: "/api/v1/businesses/tenant-one/orders/order-a/status", headers,
+    payload: { status: "COMPLETED" },
+  });
+  assert.equal(response.statusCode, 200, response.body);
+  assert.equal(response.json().status, "COMPLETED");
+  assert.deepEqual(stockUpdateArgs.where, {
+    businessId: "tenant-one", productId: "product-tracked", quantity: { gte: "2.000" },
+  });
+  assert.deepEqual(stockUpdateArgs.data, { quantity: { decrement: "2.000" } });
+  assert.deepEqual(movementArgs.data, {
+    businessId: "tenant-one", productId: "product-tracked",
+    type: "SALE", quantity: "-2.000", reason: "Order order-a completed", referenceId: "order-a",
+  });
+  assert.deepEqual(historyArgs.data, {
+    businessId: "tenant-one", orderId: "order-a",
+    previousStatus: "READY", newStatus: "COMPLETED", changedByUserId: "user-one",
+  });
+  await app.close();
+});
+
+test("an order cannot complete when tracked stock is missing or insufficient", async () => {
+  const prisma = basePrisma();
+  let movementCreated = false;
+  let historyCreated = false;
+  prisma.order = { findFirst: async () => ({ id: "order-a", status: "READY" }) };
+  prisma.$transaction = async (callback) => callback({
+    order: {
+      updateMany: async () => ({ count: 1 }),
+      findFirst: async () => ({ id: "order-a", status: "COMPLETED" }),
+    },
+    orderItem: {
+      findMany: async () => [{
+        productId: "product-tracked", productName: "Coffee",
+        quantity: "3.000", product: { trackInventory: true },
+      }],
+    },
+    inventoryItem: { updateMany: async () => ({ count: 0 }) },
+    inventoryMovement: { create: async () => { movementCreated = true; } },
+    orderStatusHistory: { create: async () => { historyCreated = true; } },
+  });
+  const app = createApiServer({ prisma, botToken: token });
+  const response = await app.inject({
+    method: "PATCH", url: "/api/v1/businesses/tenant-one/orders/order-a/status", headers,
+    payload: { status: "COMPLETED" },
+  });
+  assert.equal(response.statusCode, 409);
+  assert.equal(response.json().error, "insufficient_stock");
+  assert.equal(movementCreated, false);
+  assert.equal(historyCreated, false);
+  await app.close();
+});
+
+test("inventory list is tenant-scoped and calculates the low-stock flag", async () => {
+  const prisma = basePrisma();
+  prisma.inventoryItem = { findMany: async (args) => {
+    assert.deepEqual(args.where, { businessId: "tenant-one" });
+    assert.deepEqual(args.include.product.select, {
+      id: true, name: true, sku: true, trackInventory: true, status: true,
+    });
+    return [{
+      id: "stock-a", businessId: "tenant-one", productId: "product-a",
+      quantity: "2.000", lowStockAt: "3.000",
+      product: { id: "product-a", name: "Coffee", trackInventory: true },
+    }];
+  } };
+  const app = createApiServer({ prisma, botToken: token });
+  const response = await app.inject({
+    method: "GET", url: "/api/v1/businesses/tenant-one/inventory", headers,
+  });
+  assert.equal(response.statusCode, 200);
+  assert.equal(response.json()[0].lowStock, true);
+  assert.equal(Number(response.json()[0].quantity), 2);
+  await app.close();
+});
+
+test("low-stock threshold updates require a tracked product and stay tenant-scoped", async () => {
+  const prisma = basePrisma();
+  let upsertArgs;
+  prisma.product = { findFirst: async (args) => {
+    assert.deepEqual(args.where, { id: "product-a", businessId: "tenant-one" });
+    return { id: "product-a", trackInventory: true };
+  } };
+  prisma.inventoryItem = { upsert: async (args) => {
+    upsertArgs = args;
+    return { id: "stock-a", businessId: "tenant-one", productId: "product-a", quantity: "0.000", lowStockAt: 5 };
+  } };
+  const app = createApiServer({ prisma, botToken: token });
+  const response = await app.inject({
+    method: "PATCH", url: "/api/v1/businesses/tenant-one/inventory/product-a/threshold", headers,
+    payload: { lowStockAt: 5 },
+  });
+  assert.equal(response.statusCode, 200);
+  assert.deepEqual(upsertArgs.where, {
+    businessId_productId: { businessId: "tenant-one", productId: "product-a" },
+  });
+  assert.equal(upsertArgs.create.lowStockAt, 5);
+  await app.close();
+
+  const untracked = basePrisma();
+  untracked.product = { findFirst: async () => ({ id: "product-a", trackInventory: false }) };
+  untracked.inventoryItem = { upsert: async () => { throw new Error("untracked product cannot get alert threshold"); } };
+  const untrackedApp = createApiServer({ prisma: untracked, botToken: token });
+  const denied = await untrackedApp.inject({
+    method: "PATCH", url: "/api/v1/businesses/tenant-one/inventory/product-a/threshold", headers,
+    payload: { lowStockAt: 5 },
+  });
+  assert.equal(denied.statusCode, 409);
+  assert.equal(denied.json().error, "inventory_not_enabled");
+  await untrackedApp.close();
+});
+
+test("inventory adjustment uses conditional atomic updates and records signed movement", async () => {
+  const prisma = basePrisma();
+  let upsertArgs;
+  let updateArgs;
+  let movementArgs;
+  prisma.$transaction = async (callback, options) => {
+    assert.deepEqual(options, { isolationLevel: "Serializable" });
+    return callback({
+      product: { findFirst: async ({ where }) => {
+        assert.deepEqual(where, { id: "product-a", businessId: "tenant-one" });
+        return { id: "product-a", trackInventory: true };
+      } },
+      inventoryItem: {
+        upsert: async (args) => { upsertArgs = args; return { id: "stock-a" }; },
+        updateMany: async (args) => { updateArgs = args; return { count: 1 }; },
+        findUnique: async () => ({
+          id: "stock-a", businessId: "tenant-one", productId: "product-a",
+          quantity: "5.000", lowStockAt: "1.000",
+          product: { id: "product-a", name: "Coffee", trackInventory: true },
+        }),
+      },
+      inventoryMovement: { create: async (args) => { movementArgs = args; return args.data; } },
+    });
+  };
+  const app = createApiServer({ prisma, botToken: token });
+  const response = await app.inject({
+    method: "POST", url: "/api/v1/businesses/tenant-one/inventory/adjustments", headers,
+    payload: { productId: "product-a", quantityChange: 5, type: "PURCHASE" },
+  });
+  assert.equal(response.statusCode, 200, response.body);
+  assert.equal(response.json().lowStock, false);
+  assert.deepEqual(upsertArgs.create, {
+    businessId: "tenant-one", productId: "product-a", quantity: "0.000", unit: "unit",
+  });
+  assert.deepEqual(updateArgs.data, { quantity: { increment: "5.000" }, unit: "unit" });
+  assert.deepEqual(movementArgs.data, {
+    businessId: "tenant-one", productId: "product-a",
+    type: "PURCHASE", quantity: "5.000", reason: null,
+  });
   await app.close();
 });
