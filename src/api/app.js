@@ -738,24 +738,27 @@ export function createApiServer({
     }).strict(), input);
     if (!body) return sendError(reply, 400, "invalid_pilot_submission");
     pilotSubmissionAttempts.set(key, [...attempts, now]);
-    const lead = await prisma.merchantPilotLead.create({
-      data: {
-        leadName: body.leadName,
-        businessName: body.businessName,
-        businessType: body.businessType,
-        phone: body.phone,
-        telegramUsername: body.telegramUsername || null,
-        email: body.email || null,
-        province: body.province || null,
-        preferredPlan: body.preferredPlan,
-        source: body.source,
-        contactConsent: true,
-        message: body.message || null,
-      },
-      select: { id: true, status: true, createdAt: true },
-    });
-    await prisma.merchantPilotActivity.create({
-      data: { leadId: lead.id, newStatus: "NEW", note: "Merchant submitted a pilot request.", actor: "public-pilot-form" },
+    const lead = await prisma.$transaction(async (tx) => {
+      const created = await tx.merchantPilotLead.create({
+        data: {
+          leadName: body.leadName,
+          businessName: body.businessName,
+          businessType: body.businessType,
+          phone: body.phone,
+          telegramUsername: body.telegramUsername || null,
+          email: body.email || null,
+          province: body.province || null,
+          preferredPlan: body.preferredPlan,
+          source: body.source,
+          contactConsent: true,
+          message: body.message || null,
+        },
+        select: { id: true, status: true, createdAt: true },
+      });
+      await tx.merchantPilotActivity.create({
+        data: { leadId: created.id, newStatus: "NEW", note: "Merchant submitted a pilot request.", actor: "public-pilot-form" },
+      });
+      return created;
     });
     return reply.code(201).send({
       accepted: true,

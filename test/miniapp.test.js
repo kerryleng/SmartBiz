@@ -15,6 +15,28 @@ function signedData(token) {
   return params.toString();
 }
 
+test("serves public merchant pilot intake and private pilot desk without cache", async () => {
+  const app = createApiServer({ prisma: {}, botToken: "miniapp-test-token" });
+  const publicPage = await app.inject({ method: "GET", url: "/pilot" });
+  assert.equal(publicPage.statusCode, 200);
+  assert.equal(publicPage.headers["cache-control"], "no-store");
+  assert.ok(publicPage.body.includes("Request a SmartBiz pilot"));
+  assert.ok(publicPage.body.includes("contactConsent"));
+  assert.ok(publicPage.body.includes("$9"));
+  const publicScript = await app.inject({ method: "GET", url: "/pilot.js" });
+  assert.equal(publicScript.statusCode, 200);
+  assert.ok(publicScript.body.includes("/api/v1/public/pilot-leads"));
+  const adminPage = await app.inject({ method: "GET", url: "/pilot-admin" });
+  assert.equal(adminPage.statusCode, 200);
+  assert.ok(adminPage.body.includes("Merchant Pilot Desk"));
+  assert.ok(adminPage.body.includes("Admin access"));
+  const adminScript = await app.inject({ method: "GET", url: "/pilot-admin.js" });
+  assert.equal(adminScript.statusCode, 200);
+  assert.ok(adminScript.body.includes("x-smartbiz-pilot-admin-key"));
+  assert.ok(adminScript.body.includes("adminKey"));
+  await app.close();
+});
+
 test("serves Telegram Mini App shell with security and cache headers", async () => {
   const app = createApiServer({ prisma: {}, botToken: "miniapp-test-token" });
   const response = await app.inject({ method: "GET", url: "/app" });
