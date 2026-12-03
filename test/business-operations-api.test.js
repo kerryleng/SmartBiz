@@ -371,3 +371,184 @@ test("role matrix: staff reads but cannot write; manager writes but cannot admin
   assert.equal(managerAdmin.statusCode, 403);
   await managerApp.close();
 });
+
+
+test("payment list is scoped to the active tenant and includes minimal order details", async () => {
+  const prisma = basePrisma();
+  prisma.payment = { findMany: async (args) => {
+    assert.deepEqual(args.where, { businessId: "tenant-one" });
+    assert.equal(args.take, 100);
+    assert.deepEqual(args.include.order.select, {
+      id: true, orderNumber: true, total: true, currency: true, status: true,
+    });
+    return [{ id: "payment-a", businessId: "tenant-one", orderId: "order-a", status: "PENDING" }];
+  } };
+  const app = createApiServer({ prisma, botToken: token });
+  const response = await app.inject({
+    method: "GET", url: "/api/v1/businesses/tenant-one/payments", headers,
+  });
+  assert.equal(response.statusCode, 200);
+  assert.equal(response.json()[0].businessId, "tenant-one");
+  await app.close();
+});
+
+test("payment creation reserves only the requested amount against an order balance", async () => {
+  const prisma = basePrisma();
+  let createArgs;
+  prisma.$transaction = async (callback, options) => {
+    assert.deepEqual(options, { isolationLevel: "Serializable" });
+    return callback({
+      order: { findFirst: async ({ where }) => {
+        assert.deepEqual(where, { id: "order-a", businessId: "tenant-one" });
+        return { id: "order-a", total: "15.00", currency: "KHR", status: "COMPLETED" };
+      } },
+      payment: {
+        aggregate: async ({ where }) => {
+          assert.deepEqual(where, {
+            businessId: "tenant-one", orderId: "order-a",
+            status: { in: ["PENDING", "VERIFYING", "VERIFIED"] },
+          });
+          return { _sum: { amount: "10.00" } };
+        },
+        create: async (args) => {
+          createArgs = args;
+          return { id: "payment-new", status: "PENDING", ...args.data };
+        },
+      },
+    });
+  };
+  const app = createApiServer({ prisma, botToken: token });
+  const response = await app.inject({
+    method: "POST", url: "/api/v1/businesses/tenant-one/payments", headers,
+    payload: { orderId: "order-a", method: "KHQR", amount: 5, providerReference: "KHQR-123" },
+  });
+  assert.equal(response.statusCode, 201, response.body);
+  assert.equal(response.json().status, "PENDING");
+  assert.deepEqual(createArgs.data, {
+    businessId: "tenant-one", orderId: "order-a", method: "KHQR",
+    amount: "5.00", currency: "KHR", providerReference: "KHQR-123", status: "PENDING",
+  });
+  await app.close();
+});
+
+test("payment creation rejects overpayment, canceled orders and staff writes", async () => {
+  const overpaid = basePrisma();
+  overpaid.$transaction = async (callback) => callback({
+    order: { findFirst: async () => ({ id: "order-a", total: "12.00", currency: "USD", status: "PENDING" }) },
+    payment: { aggregate: async () => ({ _sum: { amount: "10.00" } }), create: async () => {
+      throw new Error("must reject before create");
+    } },
+  });
+  const app = createApiServer({ prisma: overpaid, botToken: token });
+  const tooMuch = await app.inject({
+    method: "POST", url: "/api/v1/businesses/tenant-one/payments", headers,
+    payload: { orderId: "order-a", method: "CASH", amount: 3 },
+  });
+  assert.equal(tooMuch.statusCode, 409);
+  assert.equal(tooMuch.json().error, "payment_exceeds_balance");
+  await app.close();
+
+  const canceled = basePrisma();
+  canceled.$transaction = async (callback) => callback({
+    order: { findFirst: async () => ({ id: "order-a", total: "12.00", currency: "USD", status: "CANCELED" }) },
+    payment: { aggregate: async () => ({ _sum: { amount: "0.00" } }), create: async () => {
+      throw new Error("canceled order must not accept a payment");
+    } },
+  });
+  const canceledApp = createApiServer({ prisma: canceled, botToken: token });
+  const canceledResult = await canceledApp.inject({
+    method: "POST", url: "/api/v1/businesses/tenant-one/payments", headers,
+    payload: { orderId: "order-a", method: "CASH", amount: 1 },
+  });
+  assert.equal(canceledResult.statusCode, 409);
+  assert.equal(canceledResult.json().error, "payment_order_canceled");
+  await canceledApp.close();
+
+  const staff = basePrisma("STAFF");
+  staff.$transaction = async () => { throw new Error("staff must be denied before payment write"); };
+  const staffApp = createApiServer({ prisma: staff, botToken: token });
+  const staffResult = await staffApp.inject({
+    method: "POST", url: "/api/v1/businesses/tenant-one/payments", headers,
+    payload: { orderId: "order-a", method: "CASH", amount: 1 },
+  });
+  assert.equal(staffResult.statusCode, 403);
+  await staffApp.close();
+});
+
+test("payment verification is tenant-scoped, role-controlled and prevents over-settlement", async () => {
+  const prisma = basePrisma();
+  let updateArgs;
+  let findArgs;
+  prisma.payment = {
+    findFirst: async ({ where }) => {
+      assert.deepEqual(where, { id: "payment-a", businessId: "tenant-one" });
+      return { id: "payment-a", orderId: "order-a", amount: "7.00", status: "PENDING" };
+    },
+  };
+  prisma.$transaction = async (callback, options) => {
+    assert.deepEqual(options, { isolationLevel: "Serializable" });
+    return callback({
+      order: { findFirst: async () => ({ id: "order-a", total: "10.00" }) },
+      payment: {
+        aggregate: async ({ where }) => {
+          assert.deepEqual(where, {
+            businessId: "tenant-one", orderId: "order-a", status: "VERIFIED", id: { not: "payment-a" },
+          });
+          return { _sum: { amount: "3.00" } };
+        },
+        updateMany: async (args) => { updateArgs = args; return { count: 1 }; },
+        findFirst: async (args) => {
+          findArgs = args;
+          return { id: "payment-a", status: "VERIFIED", verifiedAt: new Date(), settledAt: new Date() };
+        },
+      },
+    });
+  };
+  const app = createApiServer({ prisma, botToken: token });
+  const response = await app.inject({
+    method: "PATCH", url: "/api/v1/businesses/tenant-one/payments/payment-a/status", headers,
+    payload: { status: "VERIFIED" },
+  });
+  assert.equal(response.statusCode, 200, response.body);
+  assert.equal(response.json().status, "VERIFIED");
+  assert.deepEqual(updateArgs.where, { id: "payment-a", businessId: "tenant-one", status: "PENDING" });
+  assert.equal(updateArgs.data.status, "VERIFIED");
+  assert.ok(updateArgs.data.verifiedAt instanceof Date);
+  assert.ok(updateArgs.data.settledAt instanceof Date);
+  assert.deepEqual(findArgs.where, { id: "payment-a", businessId: "tenant-one" });
+  await app.close();
+
+  const overpay = basePrisma();
+  overpay.payment = { findFirst: async () => ({ id: "payment-a", orderId: "order-a", amount: "7.00", status: "PENDING" }) };
+  let updateCalled = false;
+  overpay.$transaction = async (callback) => callback({
+    order: { findFirst: async () => ({ id: "order-a", total: "10.00" }) },
+    payment: {
+      aggregate: async () => ({ _sum: { amount: "5.00" } }),
+      updateMany: async () => { updateCalled = true; return { count: 1 }; },
+    },
+  });
+  const overpayApp = createApiServer({ prisma: overpay, botToken: token });
+  const rejected = await overpayApp.inject({
+    method: "PATCH", url: "/api/v1/businesses/tenant-one/payments/payment-a/status", headers,
+    payload: { status: "VERIFIED" },
+  });
+  assert.equal(rejected.statusCode, 409);
+  assert.equal(rejected.json().error, "payment_exceeds_balance");
+  assert.equal(updateCalled, false);
+  await overpayApp.close();
+});
+
+test("only owners and admins may record a payment as refunded", async () => {
+  const manager = basePrisma("MANAGER");
+  manager.payment = { findFirst: async () => ({ id: "payment-a", orderId: "order-a", amount: "5.00", status: "VERIFIED" }) };
+  manager.$transaction = async () => { throw new Error("refund must be rejected before transaction"); };
+  const app = createApiServer({ prisma: manager, botToken: token });
+  const response = await app.inject({
+    method: "PATCH", url: "/api/v1/businesses/tenant-one/payments/payment-a/status", headers,
+    payload: { status: "REFUNDED" },
+  });
+  assert.equal(response.statusCode, 403);
+  assert.equal(response.json().error, "refund_admin_only");
+  await app.close();
+});
