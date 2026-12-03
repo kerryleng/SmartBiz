@@ -662,6 +662,46 @@
       const none = node("option", "Walk-in customer"); none.value = ""; customerSelect.append(none);
       customers.forEach((customer) => { const option=node("option",customer.displayName || customer.phone || customer.id); option.value=customer.id; customerSelect.append(option); });
       form.append(customerLabel,customerSelect);
+      const offerLabel = node("label", "Eligible campaign offer (optional)"); offerLabel.htmlFor = "order-campaign-offer";
+      const offerSelect = node("select"); offerSelect.id = "order-campaign-offer"; offerSelect.name = "campaignId"; offerSelect.disabled = true;
+      const noOffer = node("option", "Select a customer to check offers"); noOffer.value = ""; offerSelect.append(noOffer);
+      const offerHint = node("p", "Offers appear only for this customer's clicked campaign links within the 7-day attribution window. SmartBiz calculates the discount at checkout.");
+      offerHint.className = "analytics-note";
+      customerSelect.addEventListener("change", async () => {
+        offerSelect.disabled = true;
+        offerSelect.replaceChildren();
+        const placeholder = node("option", "Checking eligible offers…"); placeholder.value = ""; offerSelect.append(placeholder);
+        offerHint.textContent = "Checking campaign offer eligibility…";
+        const customerId = customerSelect.value;
+        if (!customerId) {
+          placeholder.textContent = "Select a customer to check offers";
+          offerHint.textContent = "Walk-in orders cannot redeem customer-specific campaign offers.";
+          return;
+        }
+        try {
+          const offers = await api(base + `/marketing/offers/eligible?customerId=${encodeURIComponent(customerId)}`);
+          offerSelect.replaceChildren();
+          const noneOffer = node("option", "No campaign offer"); noneOffer.value = ""; offerSelect.append(noneOffer);
+          offers.forEach((offer) => {
+            const discountText = offer.offerType === "PERCENT"
+              ? `${Number(offer.discountValue)}% off${offer.maxDiscount ? ` (max ${state.business.currency} ${Number(offer.maxDiscount).toFixed(2)})` : ""}`
+              : `${state.business.currency} ${Number(offer.discountValue).toFixed(2)} off`;
+            const expiryText = offer.offerValidUntil ? ` · valid until ${new Date(offer.offerValidUntil).toLocaleDateString()}` : "";
+            const option = node("option", `${offer.campaignName} · ${discountText}${expiryText}`);
+            option.value = offer.campaignId;
+            offerSelect.append(option);
+          });
+          offerSelect.disabled = false;
+          offerHint.textContent = offers.length
+            ? `${offers.length} eligible offer(s). Each customer can redeem each campaign once. The server validates availability and calculates the final discount.`
+            : "No eligible campaign offers. The customer must have clicked a delivered offer within the last 7 days.";
+        } catch (error) {
+          offerSelect.replaceChildren();
+          const unavailable = node("option", "Offers unavailable"); unavailable.value = ""; offerSelect.append(unavailable);
+          offerHint.textContent = error.message;
+        }
+      });
+      form.append(offerLabel,offerSelect,offerHint);
       const lines = node("div");
       const addLine = () => {
         const row = node("div", undefined, "item");
@@ -696,6 +736,9 @@
         heading.append(node("span", order.status, `order-status-badge status-${String(order.status).toLowerCase()}`));
         card.append(heading);
         card.append(node("strong", `${order.currency || state.business.currency} ${Number(order.total).toFixed(2)}`, "order-total"));
+        if (Number(order.discount) > 0) {
+          card.append(node("small", `Campaign discount: ${order.currency || state.business.currency} ${Number(order.discount).toFixed(2)}${order.offerRedemption?.status ? ` · ${order.offerRedemption.status.toLowerCase()}` : ""}`, "crm-contact"));
+        }
         if (Array.isArray(order.items) && order.items.length) {
           card.append(node("small", order.items.map((item) => `${item.productName} × ${Number(item.quantity)}`).join(" · "), "order-products"));
         }
@@ -1042,6 +1085,8 @@
         payload = { items: productIds.map((productId, index) => ({ productId, quantity: Number(quantities[index]) })) };
         const customerId = String(values.get("customerId") || "").trim();
         if (customerId) payload.customerId = customerId;
+        const campaignId = String(values.get("campaignId") || "").trim();
+        if (campaignId) payload.campaignId = campaignId;
       } else if (form.dataset.create === "payment") {
         path = "payments";
         payload.amount = Number(payload.amount);
