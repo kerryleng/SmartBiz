@@ -349,6 +349,7 @@
         api(base + "/inventory"), api(base + "/products"), api(base + "/inventory/movements?limit=30"),
       ]);
       const trackedProducts = products.filter((product) => product.trackInventory);
+      const inventoryByProduct = new Map(records.map((record) => [record.productId, record]));
       const adjustment = node("form", undefined, "panel");
       adjustment.dataset.create = "inventory";
       adjustment.append(node("h2", "Adjust stock"));
@@ -361,6 +362,12 @@
       const quantityLabel = node("label", "Quantity change (+ add, − remove)"); quantityLabel.htmlFor = "stock-quantity";
       const quantity = node("input"); quantity.id = "stock-quantity"; quantity.name = "quantityChange";
       quantity.type = "number"; quantity.step = "0.001"; quantity.required = true;
+      const unitLabel = node("label", "Stock unit"); unitLabel.htmlFor = "stock-unit";
+      const unit = node("input"); unit.id = "stock-unit"; unit.name = "unit"; unit.type = "text";
+      unit.maxLength = 30;
+      const syncUnit = () => { unit.value = inventoryByProduct.get(productSelect.value)?.unit || "unit"; };
+      productSelect.addEventListener("change", syncUnit);
+      syncUnit();
       const typeLabel = node("label", "Movement type"); typeLabel.htmlFor = "stock-type";
       const type = node("select"); type.id = "stock-type"; type.name = "type";
       [["OPENING","Opening stock"],["PURCHASE","Purchase"],["ADJUSTMENT","Adjustment"],["RETURN","Return"],["WASTE","Waste"]]
@@ -369,7 +376,7 @@
       const reason = node("input"); reason.id = "stock-reason"; reason.name = "reason"; reason.type = "text"; reason.maxLength = 500;
       const saveAdjustment = node("button", "Save stock adjustment", "primary"); saveAdjustment.type = "submit";
       if (!trackedProducts.length) saveAdjustment.disabled = true;
-      adjustment.append(productLabel,productSelect,quantityLabel,quantity,typeLabel,type,reasonLabel,reason,saveAdjustment);
+      adjustment.append(productLabel,productSelect,quantityLabel,quantity,unitLabel,unit,typeLabel,type,reasonLabel,reason,saveAdjustment);
 
       const thresholds = node("form", undefined, "panel");
       thresholds.dataset.create = "inventory-threshold";
@@ -386,6 +393,12 @@
       threshold.type = "number"; threshold.min = "0"; threshold.step = "0.001";
       const saveThreshold = node("button", "Save alert threshold", "primary"); saveThreshold.type = "submit";
       if (!trackedProducts.length) saveThreshold.disabled = true;
+      const syncThreshold = () => {
+        const current = inventoryByProduct.get(thresholdProduct.value);
+        threshold.value = current?.lowStockAt === null || current?.lowStockAt === undefined ? "" : String(current.lowStockAt);
+      };
+      thresholdProduct.addEventListener("change", syncThreshold);
+      syncThreshold();
       thresholds.append(thresholdProductLabel,thresholdProduct,thresholdLabel,threshold,saveThreshold);
 
       const stockPanel = node("section", undefined, "panel");
