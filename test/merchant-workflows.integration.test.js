@@ -176,6 +176,15 @@ test("merchant onboarding and tenant workflows persist safely in PostgreSQL", as
       assert.equal(updatedLead.statusCode, 200, updatedLead.body);
       assert.equal(updatedLead.json().status, status);
     }
+    const freeBusinessConversion = await app.inject({
+      method: "PATCH",
+      url: "/api/v1/platform/pilot/leads/" + pilotLeadId,
+      headers: { "x-smartbiz-pilot-admin-key": "integration-pilot-secret" },
+      payload: { status: "CONVERTED", merchantBusinessId: businessA.businessId },
+    });
+    assert.equal(freeBusinessConversion.statusCode, 409);
+    assert.equal(freeBusinessConversion.json().error, "merchant_business_not_paid");
+
     const convertedPilotLead = await app.inject({
       method: "PATCH",
       url: "/api/v1/platform/pilot/leads/" + pilotLeadId,

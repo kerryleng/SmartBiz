@@ -842,8 +842,20 @@ export function createApiServer({
     const merchantBusinessId = body.merchantBusinessId === undefined ? current.merchantBusinessId : body.merchantBusinessId;
     if (nextStatus === "CONVERTED") {
       if (!merchantBusinessId) return sendError(reply, 400, "merchant_business_required_for_conversion");
-      const business = await prisma.business.findUnique({ where: { id: merchantBusinessId }, select: { id: true } });
+      const business = await prisma.business.findUnique({
+        where: { id: merchantBusinessId },
+        select: {
+          id: true,
+          subscription: { select: { status: true, currentPeriodEnd: true, plan: { select: { code: true } } } },
+        },
+      });
       if (!business) return sendError(reply, 400, "merchant_business_not_found");
+      const subscription = business.subscription;
+      const paidPlan = ["PRO", "PRO_PLUS"].includes(subscription?.plan?.code);
+      const paidAndActive = subscription?.status === "ACTIVE"
+        && paidPlan
+        && (!subscription.currentPeriodEnd || subscription.currentPeriodEnd > new Date());
+      if (!paidAndActive) return sendError(reply, 409, "merchant_business_not_paid");
     }
     const now = new Date();
     const data = {
