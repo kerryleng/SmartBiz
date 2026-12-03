@@ -137,7 +137,7 @@ test("merchant onboarding and tenant workflows persist safely in PostgreSQL", as
     assert.equal(resumed.json().cancelAtPeriodEnd, false);
 
     const freeCrmBlocked = await app.inject({
-      method: "GET", url: "/api/v1/businesses/" + businessB.businessId + "/crm/summary", headers: otherHeaders,
+      method: "GET", url: "/api/v1/businesses/" + businessA.businessId + "/crm/summary", headers: ownerHeaders,
     });
     assert.equal(freeCrmBlocked.statusCode, 402);
     assert.equal(freeCrmBlocked.json().error, "feature_not_in_plan");

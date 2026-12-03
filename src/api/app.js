@@ -658,6 +658,8 @@ export function createApiServer({
       const retainEarlyAdopter = invoice.earlyAdopter || (
         current?.earlyAdopter === true && current.plan?.code === "PRO" && invoice.plan.code === "PRO"
         && invoice.billingInterval === "MONTHLY" && current.priceAtSignup !== null
+        && current.status === "ACTIVE" && !current.cancelAtPeriodEnd
+        && current.currentPeriodEnd && current.currentPeriodEnd > now
       );
       const samePlanRenewal = current?.planId === invoice.planId
         && current.billingInterval === invoice.billingInterval
