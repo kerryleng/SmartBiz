@@ -440,6 +440,12 @@ test("payment creation rejects overpayment, canceled orders and staff writes", a
     } },
   });
   const app = createApiServer({ prisma: overpaid, botToken: token });
+  const invalidPrecision = await app.inject({
+    method: "POST", url: "/api/v1/businesses/tenant-one/payments", headers,
+    payload: { orderId: "order-a", method: "CASH", amount: 1.005 },
+  });
+  assert.equal(invalidPrecision.statusCode, 400);
+
   const tooMuch = await app.inject({
     method: "POST", url: "/api/v1/businesses/tenant-one/payments", headers,
     payload: { orderId: "order-a", method: "CASH", amount: 3 },
