@@ -1409,6 +1409,17 @@ test("analytics aggregates completed revenue, repeat buyers, campaigns and loyal
     assert.deepEqual(where, { businessId: "tenant-one" });
     return { _count: { _all: 4 }, _sum: { balance: 150 } };
   } };
+  prisma.campaignOfferRedemption = {
+    groupBy: async ({ by, where }) => {
+      assert.equal(where.businessId, "tenant-one");
+      if (by[0] === "status") return [
+        { status: "RESERVED", _count: { _all: 3 } },
+        { status: "REDEEMED", _count: { _all: 2 } },
+        { status: "RELEASED", _count: { _all: 1 } },
+      ];
+      return [{ currency: "USD", _sum: { discountAmount: "12.50" }, _count: { _all: 2 } }];
+    },
+  };
   prisma.loyaltyTransaction = { groupBy: async ({ by, where }) => {
     assert.equal(where.businessId, "tenant-one");
     if (by[0] === "type") return [
@@ -1467,6 +1478,8 @@ test("analytics aggregates completed revenue, repeat buyers, campaigns and loyal
     deliveryRate: 80, uniqueClicks: 8, clickCount: 12, convertedCustomers: 2,
     convertedOrders: 2, conversionRate: 25,
     attributedRevenueByCurrency: [{ currency: "USD", revenue: 30, orderCount: 2 }],
+    reservedOffers: 3, redeemedOffers: 2, releasedOffers: 1,
+    discountsAppliedByCurrency: [{ currency: "USD", discountAmount: 12.5, redemptionCount: 2 }],
     revenueAttributionAvailable: true, attributionWindowDays: 7, attributionModel: "LAST_CLICK",
   });
   assert.deepEqual(data.loyalty, {
@@ -1488,6 +1501,7 @@ test("analytics validates reporting periods and remains readable to staff", asyn
     aggregate: async () => ({ _count: { _all: 0 }, _sum: { clickCount: 0 } }),
     count: async () => 0,
   };
+  prisma.campaignOfferRedemption = { groupBy: async ({ by }) => by[0] === "status" ? [] : [] };
   prisma.loyaltyAccount = { aggregate: async () => ({ _count: { _all: 0 }, _sum: {} }) };
   prisma.loyaltyTransaction = { groupBy: async () => [] };
   const app = createApiServer({ prisma, botToken: token });
