@@ -1,6 +1,6 @@
 import Fastify from "fastify";
 import { readFile } from "node:fs/promises";
-import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 import { verifyTelegramInitData, TelegramAuthError } from "../auth/telegram-init-data.js";
 import { resolveTenantContext, requireTenantRole, TenantAccessError } from "../auth/tenant-context.js";
@@ -127,63 +127,6 @@ function sameSecret(left, right) {
   return a.length === b.length && timingSafeEqual(a, b);
 }
 
-function createTwilioVerifyProvider(env = process.env) {
-  const apiKeySid = env.TWILIO_API_KEY_SID || "";
-  const apiKeySecret = env.TWILIO_API_KEY_SECRET || "";
-  const serviceSid = env.TWILIO_VERIFY_SERVICE_SID || "";
-  const configured = /^SK[0-9a-f]{32}$/i.test(apiKeySid)
-    && Boolean(apiKeySecret)
-    && /^VA[0-9a-f]{32}$/i.test(serviceSid);
-  const authorization = configured
-    ? "Basic " + Buffer.from(apiKeySid + ":" + apiKeySecret).toString("base64")
-    : "";
-
-  async function request(resource, values) {
-    if (!configured) throw Object.assign(new Error("Phone verification is not configured."), { code: "OTP_NOT_CONFIGURED" });
-    const response = await fetch(
-      "https://verify.twilio.com/v2/Services/" + serviceSid + "/" + resource,
-      {
-        method: "POST",
-        headers: {
-          Authorization: authorization,
-          "Content-Type": "application/x-www-form-urlencoded",
-          Accept: "application/json",
-        },
-        body: new URLSearchParams(values),
-        signal: AbortSignal.timeout(10000),
-      }
-    );
-    const result = await response.json().catch(() => ({}));
-    if (!response.ok) {
-      throw Object.assign(new Error("Twilio Verify request failed."), {
-        status: response.status,
-        code: result.code || "TWILIO_VERIFY_ERROR",
-      });
-    }
-    return result;
-  }
-
-  return {
-    configured,
-    async sendCode(phone) {
-      return request("Verifications", { To: phone, Channel: "sms" });
-    },
-    async checkCode(phone, code) {
-      const result = await request("VerificationCheck", { To: phone, Code: code });
-      return result.status === "approved";
-    },
-  };
-}
-
-function normalizedPhoneDigits(value, expectedCountryDigits = "") {
-  let digits = String(value ?? "").replace(/\D/g, "");
-  if (digits.startsWith("00")) digits = digits.slice(2);
-  if (expectedCountryDigits.startsWith("855") && digits.startsWith("0")) {
-    digits = "855" + digits.slice(1);
-  }
-  return digits;
-}
-
 export function createApiServer({
   prisma,
   botToken,
@@ -195,10 +138,8 @@ export function createApiServer({
   billingAdminToken = null,
   billingPaymentInstructions = null,
   pilotAdminToken = null,
-  phoneVerificationProvider = null,
 }) {
   const app = Fastify({ logger: { level: "error" }, bodyLimit: 1024 * 1024 });
-  const smsVerifier = phoneVerificationProvider || createTwilioVerifyProvider();
   let publicTrackingOrigin = null;
   try {
     const parsedTrackingUrl = new URL(trackingBaseUrl);
@@ -411,262 +352,44 @@ export function createApiServer({
   });
 
   // Public customer membership registration. Phone ownership must be proven by SMS OTP.
+  // Store membership joins use Telegram identity; no phone number, OTP, or password is collected.
   app.get("/join/:slug", async (request, reply) => {
     const slug = parse(z.string().min(1).max(80).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/), request.params.slug);
     if (!slug) return reply.code(404).type("text/plain; charset=utf-8").send("Store not found");
+
     const business = await prisma.business.findFirst({
       where: { slug, isActive: true },
-      select: { name: true, phone: true },
+      select: { id: true },
     });
     if (!business) return reply.code(404).type("text/plain; charset=utf-8").send("Store not found");
-    const escapeHtml = (value) => String(value ?? "").replace(/[&<>"']/g, (character) => ({
-      "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
-    })[character]);
-    const storeName = escapeHtml(business.name);
-    const phone = String(business.phone || "").replace(/[^0-9+]/g, "").slice(0, 24);
-    const phoneContact = phone
-      ? '<a href="tel:' + escapeHtml(phone) + '">Contact the store</a>'
-      : "Please contact the store to join.";
-    const registration = smsVerifier.configured
-      ? [
-        '<form id="registration-start-form" novalidate>',
-        '<label for="member-name">Your name</label>',
-        '<input id="member-name" name="displayName" autocomplete="name" maxlength="160" required>',
-        '<label for="member-phone">Mobile number with country code</label>',
-        '<input id="member-phone" name="phone" type="tel" inputmode="tel" autocomplete="tel" value="+855" pattern="\+[1-9][0-9]{7,14}" maxlength="16" required>',
-        '<p class="hint">Use international format, for example +85512345678.</p>',
-        '<label class="consent"><input id="member-marketing-opt-in" name="marketingOptIn" type="checkbox"> I agree to receive promotions and updates from this store (optional).</label>',
-        '<p class="hint">Joining the membership does not require promotional consent. Your phone number is used to verify your membership.</p>',
-        '<button type="submit">Send verification code</button></form>',
-        '<form id="registration-verify-form" hidden novalidate>',
-        '<p class="hint">Enter the code sent to your mobile number.</p>',
-        '<label for="member-code">Verification code</label>',
-        '<input id="member-code" name="code" type="text" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{4,10}" maxlength="10" required>',
-        '<button type="submit">Verify and create membership card</button>',
-        '<button id="change-phone" class="secondary" type="button">Change phone number</button></form>',
-        '<section id="registration-success" hidden><h2>Your membership card is ready</h2>',
-        '<p>Save the card link so you can show your membership at the store.</p>',
-        '<a id="membership-card-link" class="button-link" href="#">Open my membership card</a>',
-        '<p id="membership-number" class="hint"></p></section>',
-      ].join("")
-      : '<section class="unavailable"><h2>Phone verification is not available yet</h2>' +
-        '<p>This store is preparing secure SMS registration. You can still contact the store to join in person.</p>' +
-        phoneContact + '</section>';
 
-    const html = '<!doctype html><html lang="en"><head><meta charset="utf-8">' +
-      '<meta name="viewport" content="width=device-width,initial-scale=1">' +
-      '<meta name="robots" content="noindex,nofollow"><title>Join ' + storeName + ' · SmartBiz</title>' +
-      '<style>*{box-sizing:border-box}body{margin:0;padding:24px 16px;background:#f3f5f8;color:#1f2937;font:16px/1.55 system-ui,-apple-system,"Segoe UI",sans-serif}' +
-      'main{max-width:480px;margin:5vh auto;padding:26px;background:#fff;border-radius:18px;box-shadow:0 8px 32px #17202a12}' +
-      '.brand{font-size:11px;font-weight:850;letter-spacing:.15em;color:#2878d0}h1{font-size:27px;line-height:1.2;margin:10px 0 6px}h2{font-size:19px;margin:10px 0}' +
-      'p{color:#64748b;font-size:13px}.hint{font-size:12px;color:#64748b}label{display:block;font-size:13px;font-weight:700;margin:16px 0 6px}' +
-      'input:not([type=checkbox]){width:100%;padding:12px;border:1px solid #cbd5e1;border-radius:10px;font:inherit}.consent{display:flex;align-items:flex-start;gap:8px;font-weight:500}.consent input{margin-top:4px}' +
-      'button,.button-link{display:block;width:100%;margin-top:14px;padding:12px 14px;border:0;border-radius:10px;background:#2878d0;color:white;text-align:center;text-decoration:none;font:inherit;font-weight:750;cursor:pointer}' +
-      'button:disabled{opacity:.55}.secondary{background:#fff;color:#334155;border:1px solid #cbd5e1}.unavailable{padding:14px;background:#f7f9fc;border-radius:12px}.unavailable a{color:#2878d0;font-weight:700}' +
-      '#join-message{min-height:22px;color:#b42318;font-size:13px}#join-message.success{color:#16804a}</style></head>' +
-      '<body><main data-store-slug="' + escapeHtml(slug) + '"><div class="brand">SMARTBIZ MEMBERSHIP</div>' +
-      '<h1>Join ' + storeName + '</h1><p>Become a member, collect loyalty points and keep your digital card on your phone.</p>' +
-      registration + '<p id="join-message" role="status" aria-live="polite"></p>' +
-      '<p class="hint">Your membership is separate from KHQR payments. No app installation is required.</p>' +
-      '</main>' + (smsVerifier.configured ? '<script src="/join.js" defer></script>' : '') + '</body></html>';
+    const botUsername = String(getTelegramBotUsername() || "");
+    if (!/^[A-Za-z0-9_]{5,32}$/.test(botUsername)) {
+      return reply
+        .header("Cache-Control", "no-store")
+        .header("Referrer-Policy", "no-referrer")
+        .code(503)
+        .type("text/plain; charset=utf-8")
+        .send("Telegram membership is temporarily unavailable. Please try again shortly.");
+    }
 
+    const token = randomBytes(24).toString("base64url");
+    const now = new Date();
+    await prisma.customerTelegramJoin.create({
+      data: {
+        businessId: business.id,
+        tokenHash: createHash("sha256").update(token).digest("hex"),
+        expiresAt: new Date(now.getTime() + 15 * 60 * 1000),
+      },
+    });
+
+    const telegramUrl = new URL("https://t.me/" + botUsername);
+    telegramUrl.searchParams.set("start", "join_" + token);
     return reply
       .header("Cache-Control", "no-store")
       .header("Referrer-Policy", "no-referrer")
       .header("X-Content-Type-Options", "nosniff")
-      .header("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
-      .type("text/html; charset=utf-8")
-      .send(html);
-  });
-
-  app.get("/join.js", async (_request, reply) => {
-    const javascript = await readFile(new URL("../miniapp/join.js", import.meta.url), "utf8");
-    return reply.header("Cache-Control", "no-store").type("application/javascript; charset=utf-8").send(javascript);
-  });
-
-  app.post("/api/v1/public/stores/:slug/registration/start", async (request, reply) => {
-    const slug = parse(z.string().min(1).max(80).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/), request.params.slug);
-    const body = parse(z.object({
-      phone: z.string().trim().regex(/^\+[1-9][0-9]{7,14}$/),
-    }).strict(), request.body);
-    if (!slug) return sendError(reply, 404, "store_not_found");
-    if (!body) return sendError(reply, 400, "invalid_phone_number");
-    if (!smsVerifier.configured) return sendError(reply, 503, "phone_verification_unavailable");
-
-    const business = await prisma.business.findFirst({
-      where: { slug, isActive: true },
-      select: { id: true },
-    });
-    if (!business) return sendError(reply, 404, "store_not_found");
-
-    const phoneHash = createHmac("sha256", botToken).update(body.phone).digest("hex");
-    const oneHourAgo = new Date(Date.now() - 60 * 60 * 1000);
-    const recentRequests = await prisma.customerRegistrationChallenge.count({
-      where: { phoneHash, createdAt: { gte: oneHourAgo } },
-    });
-    if (recentRequests >= 3) return sendError(reply, 429, "too_many_verification_requests");
-
-    try {
-      await smsVerifier.sendCode(body.phone);
-    } catch (error) {
-      request.log.warn({ code: error?.code || "OTP_PROVIDER_ERROR", status: error?.status || null }, "Customer phone OTP delivery failed");
-      return sendError(reply, error?.status === 429 || error?.code === "60203" ? 429 : 502, "verification_delivery_failed");
-    }
-
-    const challengeToken = randomBytes(32).toString("base64url");
-    const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
-    await prisma.customerRegistrationChallenge.create({
-      data: {
-        businessId: business.id,
-        phoneHash,
-        challengeTokenHash: createHash("sha256").update(challengeToken).digest("hex"),
-        expiresAt,
-      },
-    });
-    return reply.code(201).send({ challengeToken, expiresAt });
-  });
-
-  app.post("/api/v1/public/stores/:slug/registration/verify", async (request, reply) => {
-    const slug = parse(z.string().min(1).max(80).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/), request.params.slug);
-    const body = parse(z.object({
-      phone: z.string().trim().regex(/^\+[1-9][0-9]{7,14}$/),
-      challengeToken: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
-      code: z.string().trim().regex(/^[0-9]{4,10}$/),
-      displayName: nameSchema,
-      marketingOptIn: z.boolean().default(false),
-    }).strict(), request.body);
-    if (!slug) return sendError(reply, 404, "store_not_found");
-    if (!body) return sendError(reply, 400, "invalid_request");
-    if (!smsVerifier.configured) return sendError(reply, 503, "phone_verification_unavailable");
-
-    const business = await prisma.business.findFirst({
-      where: { slug, isActive: true },
-      select: { id: true },
-    });
-    if (!business) return sendError(reply, 404, "store_not_found");
-    const phoneDigits = normalizedPhoneDigits(body.phone);
-    const phoneHash = createHmac("sha256", botToken).update(body.phone).digest("hex");
-    const challengeTokenHash = createHash("sha256").update(body.challengeToken).digest("hex");
-    const now = new Date();
-    const challenge = await prisma.customerRegistrationChallenge.findFirst({
-      where: { businessId: business.id, phoneHash, challengeTokenHash, expiresAt: { gt: now }, consumedAt: null },
-      select: { id: true },
-    });
-    if (!challenge) return sendError(reply, 400, "verification_challenge_invalid_or_expired");
-
-    const attempt = await prisma.customerRegistrationChallenge.updateMany({
-      where: { id: challenge.id, consumedAt: null, checkAttempts: { lt: 5 } },
-      data: { checkAttempts: { increment: 1 } },
-    });
-    if (attempt.count !== 1) return sendError(reply, 429, "too_many_verification_attempts");
-
-    let verified = false;
-    try {
-      verified = await smsVerifier.checkCode(body.phone, body.code);
-    } catch (error) {
-      request.log.warn({ code: error?.code || "OTP_PROVIDER_ERROR", status: error?.status || null }, "Customer phone OTP check failed");
-      return sendError(reply, 502, "verification_check_failed");
-    }
-    if (!verified) return sendError(reply, 400, "invalid_verification_code");
-
-    const phoneTail = phoneDigits.slice(-4);
-    const possibleMatches = await prisma.customer.findMany({
-      where: { businessId: business.id, phone: { contains: phoneTail } },
-      select: { id: true, phone: true, displayName: true, marketingOptIn: true },
-      take: 100,
-    });
-    const matches = possibleMatches.filter((customer) =>
-      normalizedPhoneDigits(customer.phone, phoneDigits) === phoneDigits
-    );
-    if (matches.length > 1) return sendError(reply, 409, "duplicate_customer_phone_contact_store");
-
-    const membershipToken = randomBytes(32).toString("base64url");
-    const qrTokenHash = createHash("sha256").update(membershipToken).digest("hex");
-    const parts = body.displayName.trim().split(/\s+/);
-    try {
-      const result = await prisma.$transaction(async (tx) => {
-        const consumed = await tx.customerRegistrationChallenge.updateMany({
-          where: { id: challenge.id, consumedAt: null, expiresAt: { gt: now } },
-          data: { consumedAt: now },
-        });
-        if (consumed.count !== 1) {
-          throw Object.assign(new Error("Challenge already consumed."), { code: "CHALLENGE_USED" });
-        }
-
-        const refreshedCandidates = await tx.customer.findMany({
-          where: { businessId: business.id, phone: { contains: phoneTail } },
-          select: { id: true, phone: true, displayName: true, marketingOptIn: true },
-          take: 100,
-        });
-        const refreshedMatches = refreshedCandidates.filter((customer) =>
-          normalizedPhoneDigits(customer.phone, phoneDigits) === phoneDigits
-        );
-        if (refreshedMatches.length > 1) {
-          throw Object.assign(new Error("Multiple customer records share this phone."), { code: "DUPLICATE_CUSTOMER_PHONE" });
-        }
-
-        let customer;
-        if (refreshedMatches.length === 1) {
-          const existing = refreshedMatches[0];
-          const update = { phone: body.phone, phoneVerifiedAt: now };
-          if (!existing.displayName) update.displayName = body.displayName;
-          if (body.marketingOptIn && !existing.marketingOptIn) {
-            update.marketingOptIn = true;
-            update.marketingConsentUpdatedAt = now;
-          }
-          customer = await tx.customer.update({
-            where: { id: existing.id },
-            data: update,
-            select: { id: true },
-          });
-        } else {
-          customer = await tx.customer.create({
-            data: {
-              businessId: business.id,
-              firstName: parts[0] || body.displayName,
-              lastName: parts.length > 1 ? parts.slice(1).join(" ") : null,
-              displayName: body.displayName,
-              phone: body.phone,
-              phoneVerifiedAt: now,
-              marketingOptIn: body.marketingOptIn,
-              marketingConsentUpdatedAt: body.marketingOptIn ? now : null,
-            },
-            select: { id: true },
-          });
-        }
-
-        const loyaltyAccount = await tx.loyaltyAccount.upsert({
-          where: { businessId_customerId: { businessId: business.id, customerId: customer.id } },
-          create: { businessId: business.id, customerId: customer.id },
-          update: {},
-          select: { balance: true },
-        });
-        const membershipCard = await tx.membershipCard.upsert({
-          where: { businessId_customerId: { businessId: business.id, customerId: customer.id } },
-          create: {
-            businessId: business.id,
-            customerId: customer.id,
-            memberNumber: "SB-" + randomBytes(6).toString("hex").toUpperCase(),
-            qrTokenHash,
-          },
-          update: { qrTokenHash, status: "ACTIVE" },
-          select: { memberNumber: true },
-        });
-        return { memberNumber: membershipCard.memberNumber, pointsBalance: loyaltyAccount.balance };
-      }, { isolationLevel: "Serializable" });
-
-      return reply.code(201).send({
-        memberNumber: result.memberNumber,
-        pointsBalance: result.pointsBalance,
-        cardUrl: "/m/" + membershipToken,
-      });
-    } catch (error) {
-      if (error?.code === "CHALLENGE_USED") return sendError(reply, 409, "verification_challenge_already_used");
-      if (error?.code === "DUPLICATE_CUSTOMER_PHONE") return sendError(reply, 409, "duplicate_customer_phone_contact_store");
-      if (error?.code === "P2034") return sendError(reply, 409, "registration_conflict_retry");
-      request.log.error({ err: error }, "Customer membership registration failed");
-      return sendError(reply, 500, "membership_registration_failed");
-    }
+      .redirect(telegramUrl.toString(), 302);
   });
 
   app.get("/m/:token", async (request, reply) => {
@@ -681,7 +404,7 @@ export function createApiServer({
       "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
     })[character]);
     const unavailable = () => headers.code(404).type("text/html; charset=utf-8").send(
-      '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Membership card unavailable</title><body><main><h1>Membership card unavailable</h1><p>Verify your phone again from the store page to retrieve your card.</p></main></body></html>'
+      '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Membership card unavailable</title><body><main><h1>Membership card unavailable</h1><p>Return to your store and tap Join with Telegram to retrieve your card again.</p></main></body></html>'
     );
     if (!token) return unavailable();
     const membership = await prisma.membershipCard.findFirst({
@@ -794,7 +517,7 @@ export function createApiServer({
         "<strong>" + price + "</strong></div></article>";
     }).join("");
     const products = cards || '<div class="empty"><h3>We are preparing our catalog</h3><p>Please contact the store for current products and services.</p></div>';
-    const joinLink = '<a class="contact membership" href="/join/' + encodeURIComponent(slug) + '">Join membership</a>';
+    const joinLink = '<a class="contact membership" href="/join/' + encodeURIComponent(slug) + '">Join with Telegram</a>';
     return headers.code(200).type("text/html; charset=utf-8").send(
       '<!doctype html><html lang="en"><head><meta charset="utf-8">' +
       '<meta name="viewport" content="width=device-width,initial-scale=1">' +

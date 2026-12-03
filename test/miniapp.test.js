@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createHmac } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import { createApiServer } from "../src/api/app.js";
 
 function signedData(token) {
@@ -199,15 +199,42 @@ test("business discovery rejects unauthenticated requests", async () => {
   await app.close();
 });
 
-test("serves customer membership registration client with consent kept optional", async () => {
-  const app = createApiServer({ prisma: {}, botToken: "miniapp-test-token" });
-  const response = await app.inject({ method: "GET", url: "/join.js" });
-  assert.equal(response.statusCode, 200);
-  assert.ok(response.headers["content-type"].includes("javascript"));
-  assert.ok(response.body.includes("/registration/start"));
-  assert.ok(response.body.includes("/registration/verify"));
-  assert.ok(response.body.includes("marketingOptIn"));
-  assert.ok(response.body.includes("phone_verification_unavailable"));
+test("store membership join creates a short-lived Telegram deep link without collecting phone data", async () => {
+  let businessQuery;
+  let joinData;
+  const app = createApiServer({
+    prisma: {
+      business: { findFirst: async (args) => {
+        businessQuery = args;
+        return { id: "business-one" };
+      } },
+      customerTelegramJoin: { create: async ({ data }) => {
+        joinData = data;
+        return { id: "join-one", ...data };
+      } },
+    },
+    botToken: "miniapp-test-token",
+    getTelegramBotUsername: () => "SmartBizBot",
+  });
+
+  const before = Date.now();
+  const response = await app.inject({ method: "GET", url: "/join/kerry-coffee" });
+  assert.equal(response.statusCode, 302);
+  assert.equal(response.headers["cache-control"], "no-store");
+  assert.equal(businessQuery.where.slug, "kerry-coffee");
+  assert.equal(businessQuery.where.isActive, true);
+
+  const target = new URL(response.headers.location);
+  assert.equal(target.hostname, "t.me");
+  assert.equal(target.pathname, "/SmartBizBot");
+  const startPayload = target.searchParams.get("start");
+  assert.match(startPayload, /^join_[A-Za-z0-9_-]{32}$/);
+  const token = startPayload.slice(5);
+  assert.equal(joinData.businessId, "business-one");
+  assert.equal(joinData.tokenHash, createHash("sha256").update(token).digest("hex"));
+  assert.ok(joinData.expiresAt.getTime() > before);
+  assert.ok(joinData.expiresAt.getTime() <= before + 16 * 60 * 1000);
+  assert.ok(!JSON.stringify(joinData).includes("phone"));
   await app.close();
 });
 
@@ -243,7 +270,7 @@ test("public store page renders active business catalog and hides inactive produ
   assert.ok(response.body.includes("tel:+85512345678"));
   assert.ok(!response.body.includes("http://unsafe.example/image.jpg"));
   assert.ok(response.body.includes("Products &amp; services"));
-  assert.ok(response.body.includes("Join membership"));
+  assert.ok(response.body.includes("Join with Telegram"));
   await app.close();
 });
 
@@ -256,140 +283,19 @@ test("public store page returns 404 for unknown or malformed slugs", async () =>
   await app.close();
 });
 
-test("membership registration stays closed when phone verification is not configured", async () => {
+test("store membership join explains when the Telegram bot is unavailable", async () => {
+  let createCalled = false;
   const app = createApiServer({
-    prisma: { business: { findFirst: async () => ({ name: "Kerry Coffee", phone: "+85512345678" }) } },
+    prisma: {
+      business: { findFirst: async () => ({ id: "business-one" }) },
+      customerTelegramJoin: { create: async () => { createCalled = true; } },
+    },
     botToken: "miniapp-test-token",
-    phoneVerificationProvider: { configured: false },
+    getTelegramBotUsername: () => null,
   });
-  const page = await app.inject({ method: "GET", url: "/join/kerry-coffee" });
-  assert.equal(page.statusCode, 200);
-  assert.ok(page.body.includes("Phone verification is not available yet"));
-  assert.ok(!page.body.includes('id="registration-start-form"'));
-  const start = await app.inject({
-    method: "POST",
-    url: "/api/v1/public/stores/kerry-coffee/registration/start",
-    payload: { phone: "+85512345678" },
-  });
-  assert.equal(start.statusCode, 503);
-  assert.equal(start.json().error, "phone_verification_unavailable");
-  await app.close();
-});
-
-test("verified phone registration creates one store-scoped membership and a private digital card link", async () => {
-  const phone = "+85512345678";
-  let sentPhone = null;
-  let createdCustomer = null;
-  let createdMembershipCard = null;
-  let challengeData = null;
-  let transactionIsolation = null;
-  let cardTokenHash = null;
-  const cardRecord = {
-    memberNumber: "SB-ABCDEF123456",
-    createdAt: new Date("2026-12-03T08:00:00Z"),
-    business: { name: "Kerry Coffee" },
-    customer: { displayName: "Sokha Leng", firstName: "Sokha", loyaltyAccount: { balance: 0 } },
-  };
-  const tx = {
-    customerRegistrationChallenge: {
-      updateMany: async ({ where }) => {
-        assert.ok(where.consumedAt === null);
-        return { count: 1 };
-      },
-    },
-    customer: {
-      findMany: async () => [],
-      create: async ({ data }) => {
-        createdCustomer = data;
-        return { id: "customer-new" };
-      },
-    },
-    loyaltyAccount: {
-      upsert: async ({ where, create }) => {
-        assert.equal(where.businessId_customerId.customerId, "customer-new");
-        assert.equal(create.businessId, "business-one");
-        return { balance: 0 };
-      },
-    },
-    membershipCard: {
-      upsert: async ({ create, update }) => {
-        createdMembershipCard = create;
-        cardTokenHash = create.qrTokenHash;
-        assert.equal(update.status, "ACTIVE");
-        return { memberNumber: "SB-ABCDEF123456" };
-      },
-    },
-  };
-  const prisma = {
-    business: { findFirst: async () => ({ id: "business-one" }) },
-    customerRegistrationChallenge: {
-      count: async () => 0,
-      create: async ({ data }) => { challengeData = data; return { id: "challenge-one", ...data }; },
-      findFirst: async () => ({ id: "challenge-one" }),
-      updateMany: async () => ({ count: 1 }),
-    },
-    customer: { findMany: async () => [] },
-    membershipCard: { findFirst: async () => cardRecord },
-    $transaction: async (callback, options) => {
-      transactionIsolation = options.isolationLevel;
-      return callback(tx);
-    },
-  };
-  const provider = {
-    configured: true,
-    sendCode: async (to) => { sentPhone = to; },
-    checkCode: async (to, code) => to === phone && code === "123456",
-  };
-  const app = createApiServer({ prisma, botToken: "miniapp-test-token", phoneVerificationProvider: provider });
-
-  const page = await app.inject({ method: "GET", url: "/join/kerry-coffee" });
-  assert.equal(page.statusCode, 200);
-  assert.ok(page.body.includes('id="registration-start-form"'));
-  assert.ok(page.body.includes("promotions and updates"));
-  assert.ok(page.body.includes("optional"));
-
-  const start = await app.inject({
-    method: "POST",
-    url: "/api/v1/public/stores/kerry-coffee/registration/start",
-    payload: { phone },
-  });
-  assert.equal(start.statusCode, 201, start.body);
-  assert.equal(sentPhone, phone);
-  assert.ok(challengeData.phoneHash);
-  assert.ok(challengeData.challengeTokenHash);
-  assert.ok(!challengeData.phoneHash.includes(phone));
-
-  const verification = await app.inject({
-    method: "POST",
-    url: "/api/v1/public/stores/kerry-coffee/registration/verify",
-    payload: {
-      phone,
-      challengeToken: start.json().challengeToken,
-      code: "123456",
-      displayName: "Sokha Leng",
-      marketingOptIn: false,
-    },
-  });
-  assert.equal(verification.statusCode, 201, verification.body);
-  assert.equal(verification.json().memberNumber, "SB-ABCDEF123456");
-  assert.equal(verification.json().pointsBalance, 0);
-  assert.ok(verification.json().cardUrl.startsWith("/m/"));
-  assert.equal(createdCustomer.phone, phone);
-  assert.equal(createdCustomer.phoneVerifiedAt instanceof Date, true);
-  assert.equal(createdCustomer.marketingOptIn, false);
-  assert.equal(createdCustomer.marketingConsentUpdatedAt, null);
-  assert.equal(transactionIsolation, "Serializable");
-  assert.ok(createdMembershipCard.memberNumber.startsWith("SB-"));
-  assert.ok(/^[a-f0-9]{64}$/.test(cardTokenHash));
-  assert.equal(cardTokenHash.length, 64);
-
-  const card = await app.inject({ method: "GET", url: verification.json().cardUrl });
-  assert.equal(card.statusCode, 200);
-  assert.equal(card.headers["cache-control"], "no-store");
-  assert.ok(card.body.includes("Sokha Leng"));
-  assert.ok(card.body.includes("SB-ABCDEF123456"));
-  assert.ok(card.body.includes("0</strong>"));
-  assert.ok(card.body.includes("data=SMARTBIZ%7CMEMBER%7CSB-ABCDEF123456"));
-  assert.ok(!card.body.includes(phone));
+  const response = await app.inject({ method: "GET", url: "/join/kerry-coffee" });
+  assert.equal(response.statusCode, 503);
+  assert.match(response.body, /Telegram membership is temporarily unavailable/);
+  assert.equal(createCalled, false);
   await app.close();
 });

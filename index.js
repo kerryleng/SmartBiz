@@ -1,5 +1,5 @@
 import "dotenv/config";
-import { createHash } from "node:crypto";
+import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import { Telegraf } from "telegraf";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "./src/generated/prisma/client.js";
@@ -68,6 +68,120 @@ if (bot) {
             data: { telegramId: BigInt(telegramId) },
           });
           return attached.count === 1;
+        }, { isolationLevel: "Serializable" });
+      } catch (error) {
+        if (error?.code === "P2002" || error?.code === "P2034") return false;
+        throw error;
+      }
+    },
+    onCustomerJoin: async (telegramUser, token) => {
+      if (!WEB_APP_URL || !telegramUser?.id) return false;
+      const tokenHash = createHash("sha256").update(String(token)).digest("hex");
+      const telegramId = BigInt(telegramUser.id);
+      const firstName = String(telegramUser.first_name || "").trim().slice(0, 100) || null;
+      const lastName = String(telegramUser.last_name || "").trim().slice(0, 100) || null;
+      const displayName = [firstName, lastName].filter(Boolean).join(" ")
+        || (telegramUser.username ? "@" + telegramUser.username : "Telegram customer");
+
+      try {
+        return await prisma.$transaction(async (tx) => {
+          const now = new Date();
+          const join = await tx.customerTelegramJoin.findFirst({
+            where: {
+              tokenHash,
+              usedAt: null,
+              expiresAt: { gt: now },
+              business: { isActive: true },
+            },
+            select: {
+              id: true,
+              businessId: true,
+              business: { select: { name: true } },
+            },
+          });
+          if (!join) return false;
+
+          const claimed = await tx.customerTelegramJoin.updateMany({
+            where: { id: join.id, tokenHash, usedAt: null, expiresAt: { gt: now } },
+            data: { usedAt: now },
+          });
+          if (claimed.count !== 1) return false;
+
+          const customer = await tx.customer.upsert({
+            where: {
+              businessId_telegramId: {
+                businessId: join.businessId,
+                telegramId,
+              },
+            },
+            create: {
+              businessId: join.businessId,
+              telegramId,
+              firstName,
+              lastName,
+              displayName,
+            },
+            update: {
+              ...(firstName ? { firstName } : {}),
+              ...(lastName ? { lastName } : {}),
+            },
+            select: { id: true },
+          });
+
+          const loyaltyAccount = await tx.loyaltyAccount.upsert({
+            where: {
+              businessId_customerId: {
+                businessId: join.businessId,
+                customerId: customer.id,
+              },
+            },
+            create: { businessId: join.businessId, customerId: customer.id },
+            update: {},
+            select: { balance: true },
+          });
+
+          const existingCard = await tx.membershipCard.findUnique({
+            where: {
+              businessId_customerId: {
+                businessId: join.businessId,
+                customerId: customer.id,
+              },
+            },
+            select: { id: true, memberNumber: true },
+          });
+
+          const cardId = existingCard?.id || randomUUID();
+          const membershipToken = createHmac("sha256", BOT_TOKEN)
+            .update("smartbiz:membership-card:" + join.businessId + ":" + cardId)
+            .digest("base64url");
+          const qrTokenHash = createHash("sha256").update(membershipToken).digest("hex");
+          const memberNumber = existingCard?.memberNumber
+            || "SB-" + randomBytes(6).toString("hex").toUpperCase();
+
+          if (existingCard) {
+            await tx.membershipCard.update({
+              where: { businessId_id: { businessId: join.businessId, id: cardId } },
+              data: { qrTokenHash, status: "ACTIVE" },
+            });
+          } else {
+            await tx.membershipCard.create({
+              data: {
+                id: cardId,
+                businessId: join.businessId,
+                customerId: customer.id,
+                memberNumber,
+                qrTokenHash,
+                status: "ACTIVE",
+              },
+            });
+          }
+
+          return {
+            businessName: join.business.name,
+            memberNumber,
+            pointsBalance: loyaltyAccount.balance,
+            cardUrl: new URL("/m/" + membershipToken, WEB_APP_URL).toString(),
+          };
         }, { isolationLevel: "Serializable" });
       } catch (error) {
         if (error?.code === "P2002" || error?.code === "P2034") return false;

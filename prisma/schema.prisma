@@ -229,7 +229,7 @@ model Business {
   retentionContacts CustomerRetentionContact[]
   pilotLeads MerchantPilotLead[]
   membershipCards MembershipCard[]
-  registrationChallenges CustomerRegistrationChallenge[]
+  telegramJoinTokens CustomerTelegramJoin[]
 
   @@index([type, isActive])
   @@index([createdByUserId])
@@ -415,21 +415,19 @@ model MembershipCard {
   @@index([businessId, status, createdAt])
 }
 
-model CustomerRegistrationChallenge {
-  id                 String   @id @default(cuid())
-  businessId         String
-  phoneHash          String
-  challengeTokenHash String   @unique
-  expiresAt          DateTime
-  checkAttempts      Int      @default(0)
-  consumedAt         DateTime?
-  createdAt          DateTime @default(now())
+model CustomerTelegramJoin {
+  id        String   @id @default(cuid())
+  businessId String
+  tokenHash String   @unique
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime @default(now())
 
   business Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
 
-  @@index([businessId, phoneHash, createdAt])
-  @@index([phoneHash, createdAt])
-  @@index([expiresAt, consumedAt])
+  @@unique([businessId, id])
+  @@index([businessId, createdAt])
+  @@index([expiresAt, usedAt])
 }
 
 model Order {

@@ -135,3 +135,55 @@ test("Telegram /start rejects a malformed or expired customer-link payload", asy
   });
   assert.match(reply, /invalid, expired, or already used/);
 });
+
+
+test("Telegram /start joins a store membership and returns the digital card link", async () => {
+  const { bot, handlers } = fakeBot();
+  const linked = [];
+  const cardUrl = "https://smartbiz-staging.onrender.com/m/opaque-card-token";
+  registerTelegramHandlers(bot, {
+    onCustomerJoin: async (telegramUser, token) => {
+      linked.push({ telegramUser, token });
+      return {
+        businessName: "Kerry Coffee",
+        memberNumber: "SB-ABCDEF123456",
+        pointsBalance: 25,
+        cardUrl,
+      };
+    },
+  });
+
+  const replies = [];
+  await handlers.start({
+    startPayload: "join_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef",
+    from: { id: 123456789, first_name: "Sokha", last_name: "Leng", username: "sokha" },
+    reply: async (...args) => replies.push(args),
+  });
+
+  assert.equal(linked.length, 1);
+  assert.equal(linked[0].telegramUser.id, 123456789);
+  assert.equal(linked[0].telegramUser.username, "sokha");
+  assert.equal(linked[0].token, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef");
+  assert.match(replies[0][0], /Kerry Coffee/);
+  assert.match(replies[0][0], /SB-ABCDEF123456/);
+  assert.match(replies[0][0], /25/);
+  const button = replies[0][1].reply_markup.inline_keyboard[0][0];
+  assert.equal(button.text, "View membership card");
+  assert.equal(button.url, cardUrl);
+});
+
+test("Telegram /start does not create a membership for an invalid join token", async () => {
+  const { bot, handlers } = fakeBot();
+  let called = false;
+  registerTelegramHandlers(bot, {
+    onCustomerJoin: async () => { called = true; return false; },
+  });
+  let reply = "";
+  await handlers.start({
+    startPayload: "join_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef",
+    from: { id: 123456789 },
+    reply: async (value) => { reply = value; },
+  });
+  assert.equal(called, true);
+  assert.match(reply, /expired or was already used/);
+});

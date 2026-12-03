@@ -20,11 +20,38 @@ function launchMarkup(url) {
   ]);
 }
 
-export function registerTelegramHandlers(bot, { webAppUrl, onCustomerLink } = {}) {
+export function registerTelegramHandlers(bot, { webAppUrl, onCustomerLink, onCustomerJoin } = {}) {
   const url = validateWebAppUrl(webAppUrl);
 
   bot.start(async (ctx) => {
     const payload = String(ctx.startPayload || "");
+    const joinMatch = /^join_([A-Za-z0-9_-]{32})$/.exec(payload);
+    if (joinMatch) {
+      if (typeof onCustomerJoin !== "function" || !ctx.from?.id) {
+        return ctx.reply("Membership registration is unavailable right now. Please try again shortly.");
+      }
+      try {
+        const membership = await onCustomerJoin(ctx.from, joinMatch[1]);
+        if (!membership) {
+          return ctx.reply("This store link has expired or was already used. Please return to the store and tap Join with Telegram again.");
+        }
+        const message = [
+          "You're now a member of " + membership.businessName + "! 🎉",
+          "",
+          "Member number: " + membership.memberNumber,
+          "Loyalty points: " + Number(membership.pointsBalance || 0).toLocaleString("en-US"),
+          "",
+          "Your digital membership card is ready.",
+        ].join("\n");
+        return ctx.reply(message, Markup.inlineKeyboard([
+          Markup.button.url("View membership card", membership.cardUrl),
+        ]));
+      } catch (error) {
+        console.error("[SMARTBIZ] Telegram membership registration failed:", error);
+        return ctx.reply("We could not create your membership right now. Please try again from the store link.");
+      }
+    }
+
     const match = /^link_([A-Za-z0-9_-]{32,64})$/.exec(payload);
     if (match) {
       if (typeof onCustomerLink !== "function" || !ctx.from?.id) {
