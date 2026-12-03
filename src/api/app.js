@@ -4100,11 +4100,7 @@ export function createApiServer({
   app.post("/api/v1/businesses/:businessId/smart-alerts/test-telegram", tenantRoute(roles.write, async ({ context, identity, reply }) => {
     if (!sendTelegramMessage) return sendError(reply, 503, "telegram_delivery_unavailable");
     try {
-      await sendTelegramMessage(String(identity.telegramId), "✅ SmartBiz test alert\\n\\nTelegram notifications are connected for this business.");
-      await prisma.notificationPreference.upsert({
-        where: { businessId_userId: { businessId: context.businessId, userId: context.userId } },
-        create: { businessId: context.businessId, userId: context.userId, telegramEnabled: true }, update: {},
-      });
+      await sendTelegramMessage(String(identity.telegramId), "✅ SmartBiz test alert\\n\\nTelegram notifications are reachable from this account.");
       return { sent: true };
     } catch {
       return sendError(reply, 502, "telegram_test_delivery_failed", { hint: "Open the SmartBiz bot in Telegram and press Start, then try again." });
