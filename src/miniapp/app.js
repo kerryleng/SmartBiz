@@ -92,10 +92,39 @@
       root.append(welcome);
     } else if (state.view === "products") {
       const records = await api(base + "/products");
-      root.append(listPanel("Products", records, (x) => x.name, (x) => `${state.business.currency} ${x.price} · ${x.status}`));
+      const form = node("form", undefined, "panel");
+      form.dataset.create = "product";
+      form.append(node("h2", "Add a product"));
+      const fields = [
+        ["name", "Product name", "text", true], ["price", "Price", "number", true],
+        ["sku", "SKU (optional)", "text", false], ["description", "Description (optional)", "text", false],
+      ];
+      fields.forEach(([name, label, type, required]) => {
+        const caption = node("label", label); caption.htmlFor = "product-" + name;
+        const input = node("input"); input.id = "product-" + name; input.name = name; input.type = type;
+        if (required) input.required = true;
+        if (name === "price") { input.min = "0"; input.step = "0.01"; }
+        form.append(caption, input);
+      });
+      const statusLabel = node("label", "Availability"); statusLabel.htmlFor = "product-status";
+      const status = node("select"); status.id = "product-status"; status.name = "status";
+      [["DRAFT","Draft"],["ACTIVE","Active"]].forEach(([value,label]) => { const option=node("option",label); option.value=value; status.append(option); });
+      form.append(statusLabel,status);
+      const submit = node("button", "Save product", "primary"); submit.type = "submit"; form.append(submit);
+      root.append(form, listPanel("Products", records, (x) => x.name, (x) => `${state.business.currency} ${x.price} · ${x.status}`));
     } else if (state.view === "customers") {
       const records = await api(base + "/customers");
-      root.append(listPanel("Customers", records, (x) => x.displayName || [x.firstName, x.lastName].filter(Boolean).join(" ") || "Unnamed customer", (x) => x.phone || x.email || ""));
+      const form = node("form", undefined, "panel");
+      form.dataset.create = "customer";
+      form.append(node("h2", "Add a customer"));
+      [["displayName","Customer name","text"],["phone","Phone","tel"],["email","Email","email"]].forEach(([name,label,type]) => {
+        const caption = node("label", label); caption.htmlFor = "customer-" + name;
+        const input = node("input"); input.id = "customer-" + name; input.name = name; input.type = type;
+        if (name === "displayName") input.required = true;
+        form.append(caption,input);
+      });
+      const submit = node("button", "Save customer", "primary"); submit.type = "submit"; form.append(submit);
+      root.append(form, listPanel("Customers", records, (x) => x.displayName || [x.firstName, x.lastName].filter(Boolean).join(" ") || "Unnamed customer", (x) => x.phone || x.email || ""));
     } else if (state.view === "orders") {
       const records = await api(base + "/orders");
       root.append(listPanel("Orders", records, (x) => x.orderNumber || x.id, (x) => `${x.status} · ${state.business.currency} ${x.total}`));
@@ -115,6 +144,25 @@
     }
     message("");
   }
+
+  $("view-content").addEventListener("submit", async (event) => {
+    const form = event.target.closest("form[data-create]");
+    if (!form) return;
+    event.preventDefault();
+    const submit = form.querySelector('button[type="submit"]');
+    submit.disabled = true;
+    try {
+      const values = new FormData(form);
+      const payload = Object.fromEntries([...values.entries()].map(([key, value]) => [key, String(value).trim()]).filter(([, value]) => value !== ""));
+      const id = encodeURIComponent(state.business.businessId);
+      await api(`/api/v1/businesses/${id}/${form.dataset.create === "product" ? "products" : "customers"}`, {
+        method: "POST", body: JSON.stringify(payload),
+      });
+      message(form.dataset.create === "product" ? "Product saved." : "Customer saved.", "success");
+      await renderView();
+    } catch (error) { message(error.message, "error"); }
+    finally { submit.disabled = false; }
+  });
 
   $("onboarding-form").addEventListener("submit", async (event) => {
     event.preventDefault();
