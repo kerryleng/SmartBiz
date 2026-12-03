@@ -129,6 +129,33 @@ test("merchant onboarding and tenant workflows persist safely in PostgreSQL", as
     assert.equal(completedSummary.json().completedOrderCount, 1);
     assert.equal(completedSummary.json().completedSalesTotal, 5);
 
+    const paymentResponse = await app.inject({
+      method: "POST",
+      url: `/api/v1/businesses/${businessA.businessId}/payments`,
+      headers: ownerHeaders,
+      payload: { orderId: orderResponse.json().id, method: "CASH", amount: 5 },
+    });
+    assert.equal(paymentResponse.statusCode, 201, paymentResponse.body);
+    assert.equal(paymentResponse.json().status, "PENDING");
+    assert.equal(Number(paymentResponse.json().amount), 5);
+    const verifiedPayment = await app.inject({
+      method: "PATCH",
+      url: `/api/v1/businesses/${businessA.businessId}/payments/${paymentResponse.json().id}/status`,
+      headers: ownerHeaders,
+      payload: { status: "VERIFIED" },
+    });
+    assert.equal(verifiedPayment.statusCode, 200, verifiedPayment.body);
+    assert.equal(verifiedPayment.json().status, "VERIFIED");
+    assert.ok(verifiedPayment.json().verifiedAt);
+    const listedPayments = await app.inject({
+      method: "GET",
+      url: `/api/v1/businesses/${businessA.businessId}/payments`,
+      headers: ownerHeaders,
+    });
+    assert.equal(listedPayments.statusCode, 200);
+    assert.equal(listedPayments.json().length, 1);
+    assert.equal(listedPayments.json()[0].order.orderNumber, orderResponse.json().orderNumber);
+
     const crossTenantOrder = await app.inject({
       method: "POST", url: `/api/v1/businesses/${businessA.businessId}/orders`,
       headers: ownerHeaders, payload: { items: [{ productId: product.id, quantity: 1 }], customerId: null },
