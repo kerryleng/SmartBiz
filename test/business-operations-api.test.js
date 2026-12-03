@@ -1090,6 +1090,62 @@ test("Telegram customer link requires prior consent and stores only a hashed sin
   await app.close();
 });
 
+test("campaign offer landing page records unique and repeat clicks without exposing customer data", async () => {
+  const prisma = basePrisma();
+  const tokenValue = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef";
+  let stored = {
+    id: "attribution-a",
+    businessId: "tenant-one",
+    clickedAt: null,
+    customer: { marketingOptIn: true },
+    campaign: {
+      name: "Weekend <script>alert(1)</script>",
+      message: "Visit us & enjoy <today>!",
+      promotionText: "10% off & more",
+      business: { name: "Kerry <Cafe>" },
+    },
+  };
+  const updates = [];
+  prisma.campaignAttribution = {
+    findFirst: async ({ where }) => {
+      assert.equal(where.tokenHash.length, 64);
+      assert.ok(where.tokenExpiresAt.gt instanceof Date);
+      assert.deepEqual(where.sentAt, { not: null });
+      return stored;
+    },
+    updateMany: async ({ where, data }) => {
+      updates.push({ where, data });
+      if (where.clickedAt === null) {
+        stored.clickedAt = data.clickedAt;
+        stored.attributionExpiresAt = data.attributionExpiresAt;
+      }
+      stored.clickCount = (stored.clickCount || 0) + data.clickCount.increment;
+      return { count: 1 };
+    },
+  };
+  const app = createApiServer({ prisma, botToken: token });
+  const url = `/c/${tokenValue}`;
+  const first = await app.inject({ method: "GET", url });
+  assert.equal(first.statusCode, 200);
+  assert.ok(first.headers["cache-control"].includes("no-store"));
+  assert.ok(first.body.includes("Weekend &lt;script&gt;alert(1)&lt;/script&gt;"));
+  assert.ok(first.body.includes("Visit us &amp; enjoy &lt;today&gt;!"));
+  assert.ok(first.body.includes("10% off &amp; more"));
+  assert.ok(first.body.includes("Kerry &lt;Cafe&gt;"));
+  assert.equal(first.body.includes("<script>"), false);
+  const firstClickTime = stored.clickedAt;
+  assert.ok(firstClickTime instanceof Date);
+  assert.equal(stored.clickCount, 1);
+  assert.equal(stored.attributionExpiresAt.getTime(), firstClickTime.getTime() + 7 * 86400000);
+
+  const second = await app.inject({ method: "GET", url });
+  assert.equal(second.statusCode, 200);
+  assert.equal(stored.clickCount, 2);
+  assert.equal(stored.clickedAt.getTime(), firstClickTime.getTime());
+  assert.equal(updates.length, 2);
+  await app.close();
+});
+
 test("Telegram campaign sends once to linked opted-in customers and skips revoked consent", async () => {
   const prisma = basePrisma();
   let deliveryCreated = false;
