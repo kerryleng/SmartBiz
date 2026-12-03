@@ -1230,6 +1230,7 @@ export function createApiServer({
           where: { id: orderId, businessId: context.businessId },
           include: {
             items: true,
+            offerRedemption: { select: { status: true, discountAmount: true, currency: true } },
             statusHistory: {
               take: 10,
               orderBy: { createdAt: "desc" },
@@ -1247,8 +1248,8 @@ export function createApiServer({
 
   // Payments are recorded against an order. New entries reserve part of the
   // outstanding balance until they are verified, failed, or refunded.
-  // Marketing campaigns are drafts with a live, consent-filtered audience preview.
-  // This release does not send messages or redeem discounts through checkout.
+  // Marketing campaigns support consent-filtered delivery, tracked clicks, and
+  // structured discounts that are reserved and redeemed through order creation.
   app.get("/api/v1/businesses/:businessId/marketing/campaigns",
     tenantRoute(roles.read, async ({ context, request, reply }) => {
       const query = parse(z.object({
