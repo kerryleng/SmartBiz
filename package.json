@@ -11,7 +11,7 @@
     "db:generate": "prisma generate",
     "db:migrate:dev": "prisma migrate dev",
     "db:seed": "node prisma/seed.js",
-    "test": "node --test test/tenant-context.test.js",
+    "test": "node --test test/tenant-context.test.js test/telegram-init-data.test.js test/api-auth.test.js",
     "test:integration": "node --test test/tenant-isolation.integration.test.js",
     "db:migrate:deploy": "prisma migrate deploy"
   },
@@ -21,7 +21,9 @@
   "dependencies": {
     "telegraf": "^4.16.3",
     "@prisma/client": "7.10.1",
-    "@prisma/adapter-pg": "7.10.1"
+    "@prisma/adapter-pg": "7.10.1",
+    "fastify": "^5.6.2",
+    "zod": "^4.1.12"
   },
   "devDependencies": {
     "prisma": "7.10.1",
