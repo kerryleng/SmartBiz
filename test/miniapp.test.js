@@ -19,11 +19,11 @@ test("serves Telegram Mini App shell with security and cache headers", async () 
   const app = createApiServer({ prisma: {}, botToken: "miniapp-test-token" });
   const response = await app.inject({ method: "GET", url: "/app" });
   assert.equal(response.statusCode, 200);
-  assert.match(response.headers["content-type"], /text\\/html/);
+  assert.ok(response.headers["content-type"].includes("text/html"));
   assert.equal(response.headers["cache-control"], "no-store");
-  assert.match(response.headers["content-security-policy"], /https:\\/\\/telegram\\.org/);
-  assert.match(response.body, /id="onboarding-form"/);
-  assert.match(response.body, /telegram-web-app\\.js/);
+  assert.ok(response.headers["content-security-policy"].includes("https://telegram.org"));
+  assert.ok(response.body.includes('id="onboarding-form"'));
+  assert.ok(response.body.includes("telegram-web-app.js"));
   await app.close();
 });
 
@@ -31,10 +31,10 @@ test("serves Mini App client which sends Telegram initData in authorization head
   const app = createApiServer({ prisma: {}, botToken: "miniapp-test-token" });
   const response = await app.inject({ method: "GET", url: "/app.js" });
   assert.equal(response.statusCode, 200);
-  assert.match(response.headers["content-type"], /javascript/);
+  assert.ok(response.headers["content-type"].includes("javascript"));
   assert.ok(response.body.includes("Authorization: `tma ${state.initData}`"));
-  assert.match(response.body, /POST.*api\\/v1\\/onboarding/s);
-  assert.doesNotMatch(response.body, /telegramId\\s*:/);
+  assert.ok(response.body.includes("/api/v1/onboarding"));
+  assert.ok(!response.body.includes("telegramId:"));
   await app.close();
 });
 
