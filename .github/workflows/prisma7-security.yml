@@ -56,8 +56,23 @@ jobs:
         run: npx prisma validate
       - name: Generate Prisma Client
         run: npx prisma generate
-      - name: Apply schema to disposable PostgreSQL
-        run: npx prisma db push
+      - name: Generate initial migration when absent
+        run: |
+          if [ ! -f prisma/migrations/0001_init/migration.sql ]; then
+            mkdir -p prisma/migrations/0001_init
+            npx prisma migrate diff --from-empty --to-schema-datamodel prisma/schema.prisma --script > prisma/migrations/0001_init/migration.sql
+          fi
+      - name: Commit generated migration
+        run: |
+          if ! git diff --quiet -- prisma/migrations; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add prisma/migrations
+            git commit -m "db: add reviewed initial PostgreSQL migration"
+            git push
+          fi
+      - name: Apply migration to disposable PostgreSQL
+        run: npx prisma migrate deploy
       - name: Run tenant isolation integration tests
         run: npm run test:integration
       - name: Audit dependencies
