@@ -54,6 +54,8 @@ jobs:
           node --check prisma/seed.js
           node --check src/auth/telegram-init-data.js
           node --check src/api/app.js
+          node --check src/miniapp/app.js
+          node --check test/miniapp.test.js
           node --check test/business-operations-api.test.js
           node --check test/merchant-workflows.integration.test.js
       - name: Validate Prisma schema
