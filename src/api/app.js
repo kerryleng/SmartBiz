@@ -1001,7 +1001,8 @@ export function createApiServer({
         where: { businessId: context.businessId, deliveryId: delivery.id, status: "PENDING" },
         orderBy: { createdAt: "asc" },
       });
-      for (const recipient of pending) {
+      for (const [index, recipient] of pending.entries()) {
+        if (index > 0) await new Promise((resolve) => setTimeout(resolve, 45));
         const currentCustomer = await prisma.customer.findFirst({
           where: {
             id: recipient.customerId,
