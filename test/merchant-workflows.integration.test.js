@@ -4,6 +4,7 @@ import { createHmac } from "node:crypto";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "../src/generated/prisma/client.js";
 import { createApiServer } from "../src/api/app.js";
+import { createCustomerRetentionRunner } from "../src/services/customer-retention.js";
 
 const token = "merchant-workflow-integration-test-token";
 const adapter = new PrismaPg({ connectionString: process.env.DATABASE_URL });
@@ -29,16 +30,24 @@ test("merchant onboarding and tenant workflows persist safely in PostgreSQL", as
   const otherHeaders = authHeaders(otherOwnerId, "Other");
   const staffHeaders = authHeaders(staffId, "Staff");
   const sentTelegramMessages = [];
+  const mockTelegramSender = async (chatId, message, extra) => {
+    sentTelegramMessages.push({ chatId, message, extra });
+    return { message_id: 7001 + sentTelegramMessages.length };
+  };
+  const retentionRunner = createCustomerRetentionRunner({
+    prisma, sendTelegramMessage: mockTelegramSender,
+    getTelegramStatus: () => "running",
+    trackingBaseUrl: "https://smartbiz-staging.onrender.com",
+    logger: { error: () => {} },
+  });
   const app = createApiServer({
     prisma,
     botToken: token,
     getTelegramStatus: () => "running",
     getTelegramBotUsername: () => "SmartBizIntegrationBot",
     trackingBaseUrl: "https://smartbiz-staging.onrender.com",
-    sendTelegramMessage: async (chatId, message, extra) => {
-      sentTelegramMessages.push({ chatId, message, extra });
-      return { message_id: 7001 + sentTelegramMessages.length };
-    },
+    sendTelegramMessage: mockTelegramSender,
+    runRetentionAutomation: retentionRunner.runAutomationById,
   });
   const createdBusinessIds = [];
 
@@ -116,7 +125,7 @@ test("merchant onboarding and tenant workflows persist safely in PostgreSQL", as
     assert.equal(linkRecord.usedAt, null);
     await prisma.customer.update({
       where: { businessId_id: { businessId: businessA.businessId, id: customer.id } },
-      data: { telegramId: BigInt(ownerId + 9000) },
+      data: { telegramId: BigInt(ownerId + 9100) },
     });
 
     const campaignResponse = await app.inject({
@@ -156,7 +165,7 @@ test("merchant onboarding and tenant workflows persist safely in PostgreSQL", as
     assert.equal(sendCampaign.json().failedCount, 0);
     assert.equal(sendCampaign.json().skippedCount, 0);
     assert.equal(sentTelegramMessages.length, 1);
-    assert.equal(sentTelegramMessages[0].chatId, ownerId + 9000);
+    assert.equal(sentTelegramMessages[0].chatId, ownerId + 9100);
     assert.match(sentTelegramMessages[0].message, /Thanks for shopping with us!/);
     const offerButton = sentTelegramMessages[0].extra.reply_markup.inline_keyboard[0][0];
     assert.equal(offerButton.text, "View this offer");
@@ -613,6 +622,86 @@ test("merchant onboarding and tenant workflows persist safely in PostgreSQL", as
     });
     assert.equal(unauthorizedTenant.statusCode, 403);
 
+    const lapsedCustomer = await prisma.customer.create({
+      data: {
+        businessId: businessA.businessId, displayName: "Lapsed Customer",
+        marketingOptIn: true, marketingConsentUpdatedAt: new Date(),
+        telegramId: BigInt(ownerId + 9200),
+      },
+    });
+    await prisma.order.create({
+      data: {
+        businessId: businessA.businessId, customerId: lapsedCustomer.id,
+        orderNumber: "OLD-" + Date.now(), status: "COMPLETED",
+        subtotal: "25.00", discount: "0.00", total: "25.00", currency: "KHR",
+        createdAt: new Date(Date.now() - 45 * 86400000),
+      },
+    });
+    const retentionConfig = await app.inject({
+      method: "PUT",
+      url: "/api/v1/businesses/" + businessA.businessId + "/retention-automation",
+      headers: ownerHeaders,
+      payload: {
+        enabled: true, inactivityDays: 30, cooldownDays: 30, maxRecipientsPerRun: 5,
+        messageTemplate: "Hi {customerName}, we miss you at {businessName}.",
+        offerType: "PERCENT", discountValue: 10, maxDiscount: 2, offerValidDays: 7,
+      },
+    });
+    assert.equal(retentionConfig.statusCode, 201, retentionConfig.body);
+    assert.equal(retentionConfig.json().enabled, true);
+    assert.ok(retentionConfig.json().nextRunAt);
+    const retentionPreview = await app.inject({
+      method: "GET",
+      url: "/api/v1/businesses/" + businessA.businessId + "/retention-automation/preview",
+      headers: ownerHeaders,
+    });
+    assert.equal(retentionPreview.statusCode, 200, retentionPreview.body);
+    assert.equal(retentionPreview.json().lapsedCustomers, 1);
+    assert.equal(retentionPreview.json().optedInCustomers, 1);
+    assert.equal(retentionPreview.json().telegramLinkedCustomers, 1);
+    assert.equal(retentionPreview.json().cooldownEligibleCustomers, 1);
+    assert.equal(retentionPreview.json().estimatedRecipients, 1);
+    const retentionRun = await app.inject({
+      method: "POST",
+      url: "/api/v1/businesses/" + businessA.businessId + "/retention-automation/run-now",
+      headers: ownerHeaders, payload: {},
+    });
+    assert.equal(retentionRun.statusCode, 200, retentionRun.body);
+    assert.equal(retentionRun.json().status, "COMPLETED");
+    assert.equal(retentionRun.json().eligibleCount, 1);
+    assert.equal(retentionRun.json().sentCount, 1);
+    assert.equal(sentTelegramMessages.length, 2);
+    assert.equal(sentTelegramMessages[1].chatId, ownerId + 9200);
+    assert.match(sentTelegramMessages[1].message, /Hi Lapsed Customer, we miss you at Integration Restaurant/);
+    assert.match(sentTelegramMessages[1].message, /10% off/);
+    const retentionButton = sentTelegramMessages[1].extra.reply_markup.inline_keyboard[0][0];
+    assert.equal(retentionButton.text, "View your offer");
+    const retentionPath = new URL(retentionButton.url).pathname;
+    const retentionOfferPage = await app.inject({ method: "GET", url: retentionPath });
+    assert.equal(retentionOfferPage.statusCode, 200, retentionOfferPage.body);
+    assert.match(retentionOfferPage.body, /10% off/);
+    const retentionContact = await prisma.customerRetentionContact.findUnique({
+      where: { businessId_automationId_customerId: {
+        businessId: businessA.businessId, automationId: retentionConfig.json().id, customerId: lapsedCustomer.id,
+      } },
+    });
+    assert.ok(retentionContact.lastSentAt instanceof Date);
+    await prisma.customerRetentionAutomation.update({
+      where: { businessId: businessA.businessId },
+      data: { nextRunAt: new Date(Date.now() - 1000), lastRunAt: new Date(Date.now() - 25 * 60 * 60 * 1000) },
+    });
+    const scheduledTick = await retentionRunner.runDueAutomations();
+    assert.equal(scheduledTick.checked, 1);
+    assert.equal(scheduledTick.results[0].status, "NO_AUDIENCE");
+    assert.equal(sentTelegramMessages.length, 2, "the cooldown prevents a second message");
+    const retentionHistory = await app.inject({
+      method: "GET",
+      url: "/api/v1/businesses/" + businessA.businessId + "/retention-automation",
+      headers: ownerHeaders,
+    });
+    assert.equal(retentionHistory.statusCode, 200);
+    assert.equal(retentionHistory.json().runs.length, 2);
+    assert.deepEqual(retentionHistory.json().runs.map((run) => run.status), ["NO_AUDIENCE", "COMPLETED"]);
     const tenantAProducts = await prisma.product.findMany({ where: { businessId: businessA.businessId } });
     assert.equal(tenantAProducts.length, 1);
     assert.equal(tenantAProducts[0].id, product.id);
@@ -623,6 +712,8 @@ test("merchant onboarding and tenant workflows persist safely in PostgreSQL", as
       await prisma.orderItem.deleteMany({ where: { businessId } });
       await prisma.payment.deleteMany({ where: { businessId } });
       await prisma.campaignOfferRedemption.deleteMany({ where: { businessId } });
+      await prisma.customerRetentionContact.deleteMany({ where: { businessId } });
+      await prisma.customerRetentionAutomation.deleteMany({ where: { businessId } });
       await prisma.order.deleteMany({ where: { businessId } });
       await prisma.campaignAttribution.deleteMany({ where: { businessId } });
       await prisma.marketingCampaign.deleteMany({ where: { businessId } });
