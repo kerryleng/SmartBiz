@@ -1306,7 +1306,7 @@ export function createApiServer({
         discountValue: z.coerce.number().finite().positive().max(100000000).optional(),
         maxDiscount: z.coerce.number().finite().positive().max(100000000).optional(),
         maxRedemptions: z.coerce.number().int().min(1).max(1000000).optional(),
-        offerValidUntil: z.string().regex(/^\\d{4}-\\d{2}-\\d{2}$/).optional(),
+        offerValidUntil: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
       }).strict().refine((value) => {
         const hasOfferConfig = value.discountValue !== undefined
           || value.maxDiscount !== undefined || value.maxRedemptions !== undefined
@@ -1711,7 +1711,7 @@ export function createApiServer({
         checkoutOfferText,
         offerLimits,
         `— ${campaign.business.name}`,
-      ].filter(Boolean).join("\\n\\n");
+      ].filter(Boolean).join("\n\n");
       const pending = await prisma.campaignDeliveryRecipient.findMany({
         where: { businessId: context.businessId, deliveryId: delivery.id, status: "PENDING" },
         orderBy: { createdAt: "asc" },
