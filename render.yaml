@@ -14,6 +14,10 @@ services:
         value: staging
       - key: STAGING_API_ONLY
         value: "true"
+      - key: TELEGRAM_BOT_ENABLED
+        value: "false"
+      - key: WEB_APP_URL
+        value: https://smartbiz-staging.onrender.com/app
       - key: DATABASE_URL
         fromDatabase:
           name: smartbiz-staging-db
