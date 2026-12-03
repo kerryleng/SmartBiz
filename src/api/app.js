@@ -2593,6 +2593,7 @@ export function createApiServer({
       }
       return createdOrder;
     });
+      await queueSmartEvent({ businessId: context.businessId, eventKey: "order:" + created.id + ":created", eventType: "ORDER_CREATED", title: "New order received", body: (created.orderNumber || created.id) + " · " + created.currency + " " + Number(created.total).toFixed(2), metadata: { orderId: created.id } }, request);
     return reply.code(201).send(created);
   }));
 
@@ -2743,6 +2744,7 @@ export function createApiServer({
           },
         });
       }, { isolationLevel: "Serializable" });
+      await queueSmartEvent({ businessId: context.businessId, eventKey: "order:" + orderId + ":status:" + body.status, eventType: body.status === "CANCELED" ? "ORDER_CANCELED" : "ORDER_STATUS_CHANGED", title: body.status === "CANCELED" ? "Order cancelled" : "Order status updated", body: (updated.orderNumber || orderId) + " · " + body.status, metadata: { orderId, status: body.status } }, request);
       return reply.code(200).send(updated);
     })
   );
@@ -3560,6 +3562,7 @@ export function createApiServer({
         });
       }, { isolationLevel: "Serializable" });
 
+      if (body.status === "VERIFIED") await queueSmartEvent({ businessId: context.businessId, eventKey: "payment:" + paymentId + ":verified", eventType: "PAYMENT_VERIFIED", title: "Payment confirmed", body: (updated.order?.orderNumber || "Order") + " · " + updated.currency + " " + Number(updated.amount).toFixed(2), metadata: { paymentId, orderId: updated.orderId } }, request);
       return reply.code(200).send(updated);
     })
   );
@@ -3819,6 +3822,7 @@ export function createApiServer({
       serviceName: service?.name || body.serviceName, startsAt, endsAt, customerNote: body.customerNote,
       reference: `BK-${randomUUID().slice(0, 10).toUpperCase()}`,
     } });
+    await queueSmartEvent({ businessId: context.businessId, eventKey: "booking:" + booking.id + ":created", eventType: "BOOKING_CREATED", title: "New booking received", body: booking.serviceName + " · " + new Date(booking.startsAt).toLocaleString("en-GB", { timeZone: "Asia/Phnom_Penh" }), metadata: { bookingId: booking.id } }, request);
     return reply.code(201).send(booking);
   }));
 
@@ -3883,6 +3887,7 @@ export function createApiServer({
           select: { id: true, reference: true, serviceName: true, startsAt: true, endsAt: true, status: true },
         });
       }, { isolationLevel: "Serializable" });
+      await queueSmartEvent({ businessId: business.id, eventKey: "booking:" + booking.id + ":created", eventType: "BOOKING_CREATED", title: "New customer booking", body: booking.serviceName + " · " + new Date(booking.startsAt).toLocaleString("en-GB", { timeZone: business.timezone || "Asia/Phnom_Penh" }), metadata: { bookingId: booking.id } }, request);
       return reply.code(201).send({
         booking, message: "Your request was received. The business will confirm your appointment.",
       });
@@ -3900,10 +3905,12 @@ export function createApiServer({
       data: { status: body.status },
     });
     if (changed.count !== 1) return sendError(reply, 404, "booking_not_found_or_closed");
-    return prisma.booking.findFirst({
+    const updated = await prisma.booking.findFirst({
       where: { id: bookingId, businessId: context.businessId },
       include: { customer: { select: { id: true, displayName: true, phone: true } } },
     });
+    await queueSmartEvent({ businessId: context.businessId, eventKey: "booking:" + bookingId + ":status:" + body.status, eventType: body.status === "CANCELED" ? "BOOKING_CANCELED" : "BOOKING_STATUS_CHANGED", title: body.status === "CANCELED" ? "Booking cancelled" : "Booking updated", body: updated.serviceName + " · " + body.status, metadata: { bookingId, status: body.status } }, request);
+    return updated;
   }));
 
   app.get("/api/v1/businesses/:businessId/inventory", tenantRoute(roles.read, async ({ context }) => {
@@ -4024,6 +4031,106 @@ export function createApiServer({
     }, { isolationLevel: "Serializable" });
     return reply.code(200).send(result);
   }));
+
+
+  // Smart Alerts: authenticated tenant-scoped preferences and notification inbox.
+  app.get("/api/v1/businesses/:businessId/smart-alerts/preferences", tenantRoute(roles.read, async ({ context, identity }) => {
+    const saved = await prisma.notificationPreference.findUnique({ where: { businessId_userId: { businessId: context.businessId, userId: context.userId } } });
+    return {
+      enabled: saved?.enabled ?? true, inAppEnabled: saved?.inAppEnabled ?? true,
+      telegramEnabled: saved?.telegramEnabled ?? false, quietHoursStart: saved?.quietHoursStart ?? null,
+      quietHoursEnd: saved?.quietHoursEnd ?? null, language: saved?.language ?? "en",
+      eventSettings: saved?.eventSettings ?? {}, telegramLinked: Boolean(identity.telegramId),
+      telegramDeliveryAvailable: Boolean(sendTelegramMessage),
+    };
+  }));
+  app.put("/api/v1/businesses/:businessId/smart-alerts/preferences", tenantRoute(roles.write, async ({ context, request, reply }) => {
+    const body = parse(z.object({
+      enabled: z.boolean().optional(), inAppEnabled: z.boolean().optional(), telegramEnabled: z.boolean().optional(),
+      quietHoursStart: z.string().regex(/^(?:[01]\\d|2[0-3]):[0-5]\\d$/).nullable().optional(),
+      quietHoursEnd: z.string().regex(/^(?:[01]\\d|2[0-3]):[0-5]\\d$/).nullable().optional(),
+      language: z.enum(["en", "km"]).optional(),
+      eventSettings: z.record(z.string().min(1).max(64), z.boolean()).optional(),
+    }).strict(), request.body);
+    if (!body) return sendError(reply, 400, "invalid_notification_preferences");
+    const saved = await prisma.notificationPreference.upsert({
+      where: { businessId_userId: { businessId: context.businessId, userId: context.userId } },
+      create: { businessId: context.businessId, userId: context.userId, ...body }, update: body,
+    });
+    return { enabled: saved.enabled, inAppEnabled: saved.inAppEnabled, telegramEnabled: saved.telegramEnabled,
+      quietHoursStart: saved.quietHoursStart, quietHoursEnd: saved.quietHoursEnd, language: saved.language,
+      eventSettings: saved.eventSettings, telegramLinked: true, telegramDeliveryAvailable: Boolean(sendTelegramMessage) };
+  }));
+  app.get("/api/v1/businesses/:businessId/smart-alerts/notifications", tenantRoute(roles.read, async ({ context, request, reply }) => {
+    const query = parse(z.object({ limit: z.coerce.number().int().min(1).max(100).default(30), unreadOnly: z.enum(["true", "false"]).default("false") }).strict(), request.query);
+    if (!query) return sendError(reply, 400, "invalid_notification_query");
+    const where = { businessId: context.businessId, userId: context.userId, ...(query.unreadOnly === "true" ? { readAt: null } : {}) };
+    const [items, unreadCount] = await Promise.all([
+      prisma.businessNotification.findMany({ where, orderBy: { createdAt: "desc" }, take: query.limit }),
+      prisma.businessNotification.count({ where: { businessId: context.businessId, userId: context.userId, readAt: null } }),
+    ]);
+    return { items, unreadCount };
+  }));
+  app.patch("/api/v1/businesses/:businessId/smart-alerts/notifications/:notificationId/read", tenantRoute(roles.read, async ({ context, request, reply }) => {
+    const notificationId = parse(idSchema, request.params.notificationId);
+    if (!notificationId) return sendError(reply, 400, "invalid_notification_id");
+    const changed = await prisma.businessNotification.updateMany({
+      where: { id: notificationId, businessId: context.businessId, userId: context.userId, readAt: null },
+      data: { readAt: new Date() },
+    });
+    if (!changed.count) return sendError(reply, 404, "notification_not_found");
+    return reply.code(204).send();
+  }));
+  app.post("/api/v1/businesses/:businessId/smart-alerts/test-telegram", tenantRoute(roles.write, async ({ context, identity, reply }) => {
+    if (!sendTelegramMessage) return sendError(reply, 503, "telegram_delivery_unavailable");
+    try {
+      await sendTelegramMessage(String(identity.telegramId), "✅ SmartBiz test alert\\n\\nTelegram notifications are connected for this business.");
+      await prisma.notificationPreference.upsert({
+        where: { businessId_userId: { businessId: context.businessId, userId: context.userId } },
+        create: { businessId: context.businessId, userId: context.userId, telegramEnabled: true }, update: {},
+      });
+      return { sent: true };
+    } catch {
+      return sendError(reply, 502, "telegram_test_delivery_failed", { hint: "Open the SmartBiz bot in Telegram and press Start, then try again." });
+    }
+  }));
+  app.get("/api/v1/businesses/:businessId/smart-reports/overview", tenantRoute(roles.read, async ({ context, request, reply }) => {
+    const query = parse(z.object({ days: z.coerce.number().int().refine((value) => [7, 30, 90].includes(value)).default(30) }).strict(), request.query);
+    if (!query) return sendError(reply, 400, "invalid_report_period");
+    const business = await prisma.business.findFirst({ where: { id: context.businessId }, select: { type: true, currency: true, timezone: true } });
+    const periodStart = new Date(Date.now() - query.days * 86400000);
+    if (["SERVICE", "CLINIC"].includes(business?.type)) {
+      const [total, requested, confirmed, completed, canceled, noShow, upcoming] = await Promise.all([
+        prisma.booking.count({ where: { businessId: context.businessId, startsAt: { gte: periodStart } } }),
+        prisma.booking.count({ where: { businessId: context.businessId, startsAt: { gte: periodStart }, status: "REQUESTED" } }),
+        prisma.booking.count({ where: { businessId: context.businessId, startsAt: { gte: periodStart }, status: "CONFIRMED" } }),
+        prisma.booking.count({ where: { businessId: context.businessId, startsAt: { gte: periodStart }, status: "COMPLETED" } }),
+        prisma.booking.count({ where: { businessId: context.businessId, startsAt: { gte: periodStart }, status: "CANCELED" } }),
+        prisma.booking.count({ where: { businessId: context.businessId, startsAt: { gte: periodStart }, status: "NO_SHOW" } }),
+        prisma.booking.count({ where: { businessId: context.businessId, startsAt: { gt: new Date() }, status: { not: "CANCELED" } } }),
+      ]);
+      const recommendations = total < 5
+        ? [{ title: "Build a reliable booking sample", reason: "Fewer than five bookings are recorded in this period.", action: "Share the booking page and record every appointment before changing capacity or pricing." }]
+        : canceled / total >= 0.15
+          ? [{ title: "Reduce booking cancellations", reason: Math.round(canceled / total * 100) + "% of bookings were canceled.", action: "Test a confirmation and reminder process, then compare the next period." }]
+          : [{ title: "Maintain booking momentum", reason: "Booking activity is being recorded.", action: "Review peak demand and service mix in Booking Intelligence." }];
+      return { category: business.type, periodDays: query.days, periodStart, periodEnd: new Date(), bookings: { total, requested, confirmed, completed, canceled, noShow, upcoming }, recommendations };
+    }
+    const [orders, newCustomers, topItems] = await Promise.all([
+      prisma.order.groupBy({ by: ["currency"], where: { businessId: context.businessId, status: "COMPLETED", createdAt: { gte: periodStart } }, _sum: { total: true }, _count: { _all: true } }),
+      prisma.customer.count({ where: { businessId: context.businessId, createdAt: { gte: periodStart } } }),
+      prisma.orderItem.groupBy({ by: ["productName"], where: { businessId: context.businessId, order: { status: "COMPLETED", createdAt: { gte: periodStart } } }, _sum: { quantity: true, lineTotal: true }, _count: { _all: true }, orderBy: { _sum: { lineTotal: "desc" } }, take: 5 }),
+    ]);
+    const recommendations = !orders.length
+      ? [{ title: "Start measuring completed sales", reason: "No completed orders are recorded in this period.", action: "Record orders through SmartBiz to unlock revenue and product insights." }]
+      : topItems.length
+        ? [{ title: "Test a bundle with your best seller", reason: topItems[0].productName + " leads recorded product sales in this period.", action: "Create a complementary product bundle and compare average order value." }]
+        : [];
+    return { category: business.type, periodDays: query.days, periodStart, periodEnd: new Date(),
+      revenueByCurrency: orders.map((row) => ({ currency: row.currency, revenue: Number(row._sum.total || 0), completedOrders: row._count._all })),
+      newCustomers, topItems: topItems.map((row) => ({ name: row.productName, quantity: Number(row._sum.quantity || 0), sales: Number(row._sum.lineTotal || 0) })), recommendations };
+  }));
+
 
   return app;
 }
