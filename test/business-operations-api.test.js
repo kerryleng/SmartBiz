@@ -1753,7 +1753,7 @@ test("category rename and reorder are scoped to the authenticated business", asy
         return { id: "category-a", name: "Coffee", sortOrder: 0 };
       }
       if (findCount === 2) {
-        assert.deepEqual(where, { businessId: "tenant-one", name: "Hot Drinks", isActive: true });
+        assert.deepEqual(where, { businessId: "tenant-one", name: "Hot Drinks" });
         return null;
       }
       return { id: "category-a", businessId: "tenant-one", name: "Hot Drinks", sortOrder: 2 };
