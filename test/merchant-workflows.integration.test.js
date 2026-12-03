@@ -290,6 +290,29 @@ test("merchant onboarding and tenant workflows persist safely in PostgreSQL", as
     assert.equal(loyaltyAccounts.json()[0].balance, 60);
     assert.equal(loyaltyAccounts.json()[0].transactions.length, 2);
 
+    const analytics = await app.inject({
+      method: "GET",
+      url: `/api/v1/businesses/${businessA.businessId}/analytics/overview?days=30`,
+      headers: ownerHeaders,
+    });
+    assert.equal(analytics.statusCode, 200, analytics.body);
+    assert.equal(analytics.json().periodDays, 30);
+    assert.equal(analytics.json().revenueByCurrency.length, 1);
+    assert.equal(analytics.json().revenueByCurrency[0].currency, "KHR");
+    assert.equal(analytics.json().revenueByCurrency[0].revenue, 5);
+    assert.equal(analytics.json().revenueByCurrency[0].averageOrderValue, 5);
+    assert.equal(analytics.json().customers.purchasingCustomers, 1);
+    assert.equal(analytics.json().customers.repeatPurchasers, 0);
+    assert.equal(analytics.json().customers.firstTimeBuyers, 1);
+    assert.equal(analytics.json().campaigns.campaignCount, 1);
+    assert.equal(analytics.json().campaigns.sentCount, 1);
+    assert.equal(analytics.json().campaigns.revenueAttributionAvailable, false);
+    assert.equal(analytics.json().loyalty.memberCount, 1);
+    assert.equal(analytics.json().loyalty.activeMembers, 1);
+    assert.equal(analytics.json().loyalty.outstandingPoints, 60);
+    assert.equal(analytics.json().loyalty.pointsEarned, 100);
+    assert.equal(analytics.json().loyalty.pointsRedeemed, 40);
+
     const staffLoyaltyWrite = await app.inject({
       method: "POST",
       url: `/api/v1/businesses/${businessA.businessId}/loyalty/transactions`,

@@ -69,6 +69,18 @@ textarea{width:100%;min-height:100px;padding:12px;border:1px solid var(--tg-them
 .crm-actions button{font-size:12px;padding:9px 11px}
 input[type="checkbox"]{width:auto;min-width:20px;min-height:20px;vertical-align:middle;margin:8px}
 #view-content .panel>p{font-size:12px}
+.analytics-controls{display:grid;grid-template-columns:minmax(0,1fr) 150px;gap:8px 14px;align-items:end}
+.analytics-controls h2{grid-column:1/-1;margin-bottom:0}
+.analytics-controls label{margin:0 0 6px}
+.analytics-kpis{margin-bottom:14px}
+.analytics-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px;margin-top:10px}
+.analytics-grid .stat{padding:11px;min-width:0}
+.analytics-grid .stat b{font-size:17px;overflow-wrap:anywhere}
+.analytics-grid .stat span{font-size:11px}
+.analytics-currency{padding:12px 0;border-top:1px solid var(--tg-theme-section-separator-color,#ddd)}
+.analytics-currency h3{margin:4px 0 8px;font-size:15px}
+.analytics-note{margin-top:12px;padding:10px;border-radius:9px;background:var(--tg-theme-bg-color,#f4f6f8)}
+.analytics-footnote{font-size:11px}
 
 </style></head>
 <body><main>
@@ -85,7 +97,7 @@ input[type="checkbox"]{width:auto;min-width:20px;min-height:20px;vertical-align:
 <section id="dashboard" class="hidden">
 <div class="panel"><div class="topline"><div><div class="muted">CURRENT BUSINESS</div><h2 id="business-name-heading">Workspace</h2><div id="business-meta" class="muted"></div></div><button id="switch-workspace" class="secondary">Switch</button></div>
 <div id="subscription-line" class="muted"></div></div>
-<nav aria-label="Business sections"><button data-view="overview" aria-current="page">Overview</button><button data-view="products">Products</button><button data-view="customers">Customers</button><button data-view="crm">CRM</button><button data-view="marketing">Marketing</button><button data-view="loyalty">Loyalty</button><button data-view="orders">Orders</button><button data-view="payments">Payments</button><button data-view="inventory">Inventory</button><button data-view="profile">Profile</button></nav>
+<nav aria-label="Business sections"><button data-view="overview" aria-current="page">Overview</button><button data-view="analytics">Analytics</button><button data-view="products">Products</button><button data-view="customers">Customers</button><button data-view="crm">CRM</button><button data-view="marketing">Marketing</button><button data-view="loyalty">Loyalty</button><button data-view="orders">Orders</button><button data-view="payments">Payments</button><button data-view="inventory">Inventory</button><button data-view="profile">Profile</button></nav>
 <div id="view-content"></div><p id="dashboard-message" role="status" aria-live="polite"></p>
 </section>
 <p class="muted">SmartBiz verifies your Telegram identity. Workspace access is based on active membership and role.</p>

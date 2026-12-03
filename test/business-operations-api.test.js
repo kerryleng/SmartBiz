@@ -1223,3 +1223,154 @@ test("Telegram campaign send is unavailable when bot delivery is disabled", asyn
   assert.equal(response.json().error, "telegram_bot_not_ready");
   await app.close();
 });
+
+
+test("analytics aggregates completed revenue, repeat buyers, campaigns and loyalty by reporting period", async () => {
+  const prisma = basePrisma("STAFF");
+  const now = Date.now();
+  const recent = new Date(now - 24 * 60 * 60 * 1000);
+  const older = new Date(now - 10 * 24 * 60 * 60 * 1000);
+  const groupedQueries = [];
+  prisma.order = {
+    groupBy: async (args) => {
+      groupedQueries.push(args);
+      if (args.by.join(",") === "currency") {
+        return args.where.createdAt.lt
+          ? [{ currency: "USD", _sum: { total: "80.00" }, _count: { _all: 1 } }]
+          : [
+            { currency: "USD", _sum: { total: "100.00" }, _count: { _all: 2 } },
+            { currency: "KHR", _sum: { total: "2000.00" }, _count: { _all: 1 } },
+          ];
+      }
+      if (args.by.join(",") === "customerId,currency") {
+        return [
+          { customerId: "customer-a", currency: "USD", _sum: { total: "1000.00" }, _count: { _all: 5 } },
+          { customerId: "customer-a", currency: "KHR", _sum: { total: "500.00" }, _count: { _all: 2 } },
+          { customerId: "customer-b", currency: "KHR", _sum: { total: "2000.00" }, _count: { _all: 1 } },
+        ];
+      }
+      if (args.by.join(",") === "customerId") {
+        if (args.where.createdAt?.lte) {
+          return [
+            { customerId: "customer-a", _count: { _all: 2 } },
+            { customerId: "customer-b", _count: { _all: 1 } },
+          ];
+        }
+        return [
+          { customerId: "customer-a", _min: { createdAt: older } },
+          { customerId: "customer-b", _min: { createdAt: recent } },
+          { customerId: "customer-c", _min: { createdAt: new Date(now - 40 * 86400000) } },
+        ];
+      }
+      throw new Error("Unexpected order groupBy query");
+    },
+  };
+  prisma.customer = { count: async ({ where }) => {
+    assert.deepEqual(where, { businessId: "tenant-one" });
+    return 7;
+  } };
+  prisma.marketingCampaignDelivery = { aggregate: async ({ where }) => {
+    assert.equal(where.businessId, "tenant-one");
+    assert.ok(where.startedAt.gte instanceof Date);
+    return {
+      _count: { _all: 2 },
+      _sum: { audienceCount: 20, sentCount: 16, failedCount: 2, skippedCount: 2 },
+    };
+  } };
+  prisma.loyaltyAccount = { aggregate: async ({ where }) => {
+    assert.deepEqual(where, { businessId: "tenant-one" });
+    return { _count: { _all: 4 }, _sum: { balance: 150 } };
+  } };
+  prisma.loyaltyTransaction = { groupBy: async ({ by, where }) => {
+    assert.equal(where.businessId, "tenant-one");
+    if (by[0] === "type") return [
+      { type: "EARN", _sum: { pointsChange: 100 }, _count: { _all: 2 } },
+      { type: "REDEEM", _sum: { pointsChange: -30 }, _count: { _all: 1 } },
+      { type: "ADJUST", _sum: { pointsChange: 5 }, _count: { _all: 1 } },
+    ];
+    return [
+      { accountId: "account-a", _count: { _all: 2 } },
+      { accountId: "account-b", _count: { _all: 1 } },
+      { accountId: "account-c", _count: { _all: 1 } },
+    ];
+  } };
+
+  const app = createApiServer({ prisma, botToken: token });
+  const response = await app.inject({
+    method: "GET",
+    url: "/api/v1/businesses/tenant-one/analytics/overview?days=7",
+    headers,
+  });
+  assert.equal(response.statusCode, 200, response.body);
+  const data = response.json();
+  assert.equal(data.periodDays, 7);
+  assert.equal(data.customers.totalCustomers, 7);
+  assert.equal(data.customers.purchasingCustomers, 2);
+  assert.equal(data.customers.repeatPurchasers, 1);
+  assert.equal(data.customers.repeatPurchaseRate, 50);
+  assert.equal(data.customers.firstTimeBuyers, 1);
+  assert.equal(data.customers.firstTimeBuyerRate, 50);
+  assert.deepEqual(data.revenueByCurrency, [
+    {
+      currency: "KHR",
+      revenue: 2000,
+      orderCount: 1,
+      averageOrderValue: 2000,
+      previousRevenue: 0,
+      revenueChangePercent: null,
+      lifetimeRevenue: 2500,
+      averageLifetimeCustomerValue: 1250,
+      lifetimeCustomerCount: 2,
+    },
+    {
+      currency: "USD",
+      revenue: 100,
+      orderCount: 2,
+      averageOrderValue: 50,
+      previousRevenue: 80,
+      revenueChangePercent: 25,
+      lifetimeRevenue: 1000,
+      averageLifetimeCustomerValue: 1000,
+      lifetimeCustomerCount: 1,
+    },
+  ]);
+  assert.deepEqual(data.campaigns, {
+    campaignCount: 2, audienceCount: 20, sentCount: 16, failedCount: 2, skippedCount: 2,
+    deliveryRate: 80, revenueAttributionAvailable: false,
+    revenueAttributionNote: "Campaign delivery is tracked, but clicks and resulting orders are not yet linked to campaigns.",
+  });
+  assert.deepEqual(data.loyalty, {
+    memberCount: 4, activeMembers: 3, outstandingPoints: 150,
+    pointsEarned: 100, pointsRedeemed: 30, pointsAdjustedNet: 5, transactions: 4,
+  });
+  assert.equal(groupedQueries.length, 5);
+  assert.ok(groupedQueries.every((query) => query.where.businessId === "tenant-one"));
+  await app.close();
+});
+
+test("analytics validates reporting periods and remains readable to staff", async () => {
+  const prisma = basePrisma("STAFF");
+  let queried = false;
+  prisma.order = { groupBy: async () => { queried = true; return []; } };
+  prisma.customer = { count: async () => 0 };
+  prisma.marketingCampaignDelivery = { aggregate: async () => ({ _count: { _all: 0 }, _sum: {} }) };
+  prisma.loyaltyAccount = { aggregate: async () => ({ _count: { _all: 0 }, _sum: {} }) };
+  prisma.loyaltyTransaction = { groupBy: async () => [] };
+  const app = createApiServer({ prisma, botToken: token });
+  const invalid = await app.inject({
+    method: "GET",
+    url: "/api/v1/businesses/tenant-one/analytics/overview?days=14",
+    headers,
+  });
+  assert.equal(invalid.statusCode, 400);
+  assert.equal(queried, false);
+  const allowed = await app.inject({
+    method: "GET",
+    url: "/api/v1/businesses/tenant-one/analytics/overview?days=90",
+    headers,
+  });
+  assert.equal(allowed.statusCode, 200, allowed.body);
+  assert.equal(allowed.json().periodDays, 90);
+  assert.equal(allowed.json().campaigns.revenueAttributionAvailable, false);
+  await app.close();
+});
