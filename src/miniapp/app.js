@@ -131,8 +131,10 @@
     const base = `/api/v1/businesses/${id}`;
 
     if (state.view === "overview" && ["SERVICE", "CLINIC"].includes(state.business.type)) {
-      const [profile, availability] = await Promise.all([
-        api(base + "/profile"), api(base + "/booking-availability"),
+      const [profile, availability, initialBookingIntelligence] = await Promise.all([
+        api(base + "/profile"),
+        api(base + "/booking-availability"),
+        api(base + "/dashboard/booking-intelligence?days=30"),
       ]);
       const today = new Date(Date.now() + 7 * 60 * 60 * 1000).toISOString().slice(0, 10);
       const plusDays = (value, count) => {
@@ -168,6 +170,95 @@
       const bookingList = node("div", undefined, "booking-list");
       panel.append(weekStrip, bookingList);
       root.append(stats, panel);
+
+
+      const insightsPanel = node("section", undefined, "panel booking-intelligence-panel");
+      const insightsHeader = node("div", undefined, "booking-intelligence-header");
+      const insightsHeading = node("div");
+      insightsHeading.append(node("span", "SMART AI FOR SERVICE GROWTH", "booking-intelligence-kicker"));
+      insightsHeading.append(node("h2", "Booking demand insights"));
+      insightsHeading.append(node("p", "Understand demand, repeat visits and appointment patterns from recorded bookings."));
+      const insightsPeriod = node("select");
+      insightsPeriod.setAttribute("aria-label", "Booking intelligence reporting period");
+      [[7, "Last 7 days"], [30, "Last 30 days"], [90, "Last 90 days"]].forEach(([value, label]) => {
+        const option = node("option", label); option.value = String(value); insightsPeriod.append(option);
+      });
+      insightsPeriod.value = "30";
+      insightsHeader.append(insightsHeading, insightsPeriod);
+      const insightsContent = node("div");
+      insightsPanel.append(insightsHeader, insightsContent);
+      root.append(stats, panel, insightsPanel);
+
+      const insightPercent = (value) => Number(value || 0).toFixed(1) + "%";
+      function renderBookingIntelligence(data) {
+        insightsContent.replaceChildren();
+        const metrics = node("div", undefined, "booking-intelligence-kpis");
+        [
+          [data.bookings.total, "Bookings · " + data.periodDays + " days"],
+          [data.bookings.completed, "Completed appointments"],
+          [insightPercent(data.customers.repeatBookingRate), "Repeat booking rate"],
+          [data.upcomingNext7Days, "Upcoming · next 7 days"],
+          [insightPercent(data.rates.cancellationRate), "Cancellation rate"],
+          [insightPercent(data.rates.noShowRate), "No-show rate"],
+        ].forEach(([value, label]) => {
+          const card = node("div", undefined, "stat booking-intelligence-stat");
+          card.append(node("b", value), node("span", label));
+          metrics.append(card);
+        });
+        insightsContent.append(metrics);
+
+        const trend = data.bookings.changePercent === null
+          ? "No previous-period baseline is available yet."
+          : (data.bookings.changePercent >= 0 ? "↑ " : "↓ ")
+            + Math.abs(data.bookings.changePercent).toFixed(1) + "% bookings vs the previous period.";
+        insightsContent.append(node("p", trend, "booking-intelligence-trend"));
+
+        const demand = node("div", undefined, "booking-intelligence-grid");
+        const servicesPanel = node("section", undefined, "booking-intelligence-subpanel");
+        servicesPanel.append(node("h3", "Most requested services"));
+        if (!data.topServices.length) servicesPanel.append(node("p", "Service demand will appear after customers submit bookings."));
+        data.topServices.forEach((service, index) => {
+          const row = node("div", undefined, "booking-intelligence-row");
+          row.append(node("strong", (index + 1) + ". " + service.serviceName));
+          row.append(node("span", service.bookings + " bookings · " + service.sharePercent.toFixed(1) + "%"));
+          servicesPanel.append(row);
+        });
+        const peakPanel = node("section", undefined, "booking-intelligence-subpanel");
+        peakPanel.append(node("h3", "Peak booking patterns"));
+        const peakDays = data.peakDays.map((entry) => entry.day + " · " + entry.bookings).join("  |  ");
+        const peakTimes = data.peakTimes.map((entry) => entry.time + " · " + entry.bookings).join("  |  ");
+        peakPanel.append(node("p", peakDays ? "Busiest days: " + peakDays : "Day patterns need more booking data."));
+        peakPanel.append(node("p", peakTimes ? "Busiest hours: " + peakTimes : "Hour patterns need more booking data."));
+        peakPanel.append(node("p", data.openDaysPerWeek + " days currently accepting bookings each week."));
+        demand.append(servicesPanel, peakPanel);
+        insightsContent.append(demand);
+
+        const aiPanel = node("section", undefined, "booking-intelligence-ai");
+        aiPanel.append(node("h3", "Smart AI recommendations"));
+        if (!data.recommendations.length) {
+          aiPanel.append(node("p", "Keep recording booking outcomes to unlock more recommendations."));
+        }
+        data.recommendations.forEach((recommendation) => {
+          const card = node("article", undefined, "booking-intelligence-recommendation");
+          card.append(node("strong", recommendation.title));
+          card.append(node("small", recommendation.reason));
+          card.append(node("p", recommendation.action));
+          aiPanel.append(card);
+        });
+        insightsContent.append(aiPanel);
+        insightsContent.append(node("p",
+          "Based on " + data.sample.analysedBookings + " sampled appointments"
+            + (data.sample.limitReached ? " · sample limit reached" : "") + ".",
+          "muted booking-intelligence-footnote"));
+      }
+      async function loadBookingIntelligence(days) {
+        insightsContent.replaceChildren(node("p", "Updating booking insights…", "muted"));
+        const data = await api(base + "/dashboard/booking-intelligence?days=" + encodeURIComponent(days));
+        renderBookingIntelligence(data);
+      }
+      insightsPeriod.addEventListener("change", () => loadBookingIntelligence(Number(insightsPeriod.value))
+        .catch((error) => message(error.message, "error")));
+      renderBookingIntelligence(initialBookingIntelligence);
 
       async function loadWeek() {
         const weekStart = mondayOf(selectedDate);
@@ -215,7 +306,7 @@
                 confirm.disabled = true;
                 try {
                   await api(base + "/bookings/" + encodeURIComponent(booking.id) + "/status", { method: "PATCH", body: JSON.stringify({ status: "CONFIRMED" }) });
-                  await loadWeek(); message("Appointment confirmed.", "success");
+                  await Promise.all([loadWeek(), loadBookingIntelligence(Number(insightsPeriod.value))]); message("Appointment confirmed.", "success");
                 } catch (error) { confirm.disabled = false; message(error.message, "error"); }
               });
               controls.append(confirm);
@@ -225,7 +316,7 @@
               cancel.disabled = true;
               try {
                 await api(base + "/bookings/" + encodeURIComponent(booking.id) + "/status", { method: "PATCH", body: JSON.stringify({ status: "CANCELED" }) });
-                await loadWeek(); message("Appointment canceled.", "success");
+                await Promise.all([loadWeek(), loadBookingIntelligence(Number(insightsPeriod.value))]); message("Appointment canceled.", "success");
               } catch (error) { cancel.disabled = false; message(error.message, "error"); }
             });
             controls.append(cancel); info.append(controls);

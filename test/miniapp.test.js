@@ -79,6 +79,12 @@ test("serves Mini App client which sends Telegram initData in authorization head
   assert.ok(response.body.includes("dashboard/intelligence"));
   assert.ok(response.body.includes("Booking calendar"));
   assert.ok(response.body.includes("booking-availability"));
+  assert.ok(response.body.includes("dashboard/booking-intelligence"));
+  assert.ok(response.body.includes("Booking demand insights"));
+  assert.ok(response.body.includes("Repeat booking rate"));
+  assert.ok(response.body.includes("Most requested services"));
+  assert.ok(response.body.includes("Peak booking patterns"));
+  assert.ok(response.body.includes("No-show rate"));
   assert.ok(response.body.includes("Payments to review"));
   assert.ok(response.body.includes("Getting started"));
   assert.ok(response.body.includes("Recent orders"));

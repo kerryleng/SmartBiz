@@ -3575,6 +3575,197 @@ export function createApiServer({
     }, { isolationLevel: "Serializable" });
   }));
 
+
+  app.get("/api/v1/businesses/:businessId/dashboard/booking-intelligence",
+    tenantRoute(roles.read, async ({ context, request, reply }) => {
+      const query = parse(z.object({
+        days: z.coerce.number().int().refine((value) => [7, 30, 90].includes(value)).default(30),
+      }).strict(), request.query);
+      if (!query) return sendError(reply, 400, "invalid_query");
+
+      const businessId = context.businessId;
+      const business = await prisma.business.findFirst({
+        where: { id: businessId },
+        select: { type: true, timezone: true },
+      });
+      if (!["SERVICE", "CLINIC"].includes(business?.type)) {
+        return sendError(reply, 403, "booking_not_available_for_business_type");
+      }
+
+      const now = new Date();
+      const periodStart = new Date(now.getTime() - query.days * 86400000);
+      const previousPeriodStart = new Date(periodStart.getTime() - query.days * 86400000);
+      const nextWeek = new Date(now.getTime() + 7 * 86400000);
+      const currentWhere = { businessId, startsAt: { gte: periodStart, lte: now } };
+      const previousWhere = { businessId, startsAt: { gte: previousPeriodStart, lt: periodStart } };
+      const sampleLimit = 500;
+
+      const [
+        currentStatusGroups,
+        previousStatusGroups,
+        serviceGroups,
+        customerGroups,
+        sampledBookings,
+        upcomingNext7Days,
+        savedAvailability,
+      ] = await Promise.all([
+        prisma.booking.groupBy({
+          by: ["status"], where: currentWhere, _count: { _all: true },
+        }),
+        prisma.booking.groupBy({
+          by: ["status"], where: previousWhere, _count: { _all: true },
+        }),
+        prisma.booking.groupBy({
+          by: ["serviceId", "serviceName"], where: currentWhere, _count: { _all: true },
+        }),
+        prisma.booking.groupBy({
+          by: ["customerId"],
+          where: { ...currentWhere, customerId: { not: null } },
+          _count: { _all: true },
+        }),
+        prisma.booking.findMany({
+          where: currentWhere,
+          orderBy: { startsAt: "desc" },
+          take: sampleLimit + 1,
+          select: { startsAt: true },
+        }),
+        prisma.booking.count({
+          where: {
+            businessId,
+            startsAt: { gt: now, lte: nextWeek },
+            status: { not: "CANCELED" },
+          },
+        }),
+        prisma.businessAvailability.findMany({
+          where: { businessId },
+          select: { weekday: true, isClosed: true },
+        }),
+      ]);
+
+      const countsByStatus = (groups) => new Map(groups.map((group) => [
+        group.status, group._count?._all ?? 0,
+      ]));
+      const currentCounts = countsByStatus(currentStatusGroups);
+      const previousCounts = countsByStatus(previousStatusGroups);
+      const totalBookings = [...currentCounts.values()].reduce((sum, count) => sum + count, 0);
+      const previousTotalBookings = [...previousCounts.values()].reduce((sum, count) => sum + count, 0);
+      const requested = currentCounts.get("REQUESTED") || 0;
+      const confirmed = currentCounts.get("CONFIRMED") || 0;
+      const completed = currentCounts.get("COMPLETED") || 0;
+      const canceled = currentCounts.get("CANCELED") || 0;
+      const noShow = currentCounts.get("NO_SHOW") || 0;
+      const repeatCustomers = customerGroups.filter((group) => (group._count?._all ?? 0) >= 2).length;
+      const uniqueCustomers = customerGroups.length;
+      const repeatBookingRate = uniqueCustomers ? repeatCustomers / uniqueCustomers * 100 : 0;
+      const cancellationRate = totalBookings ? canceled / totalBookings * 100 : 0;
+      const attendedOrMissed = completed + noShow;
+      const noShowRate = attendedOrMissed ? noShow / attendedOrMissed * 100 : 0;
+      const bookingChangePercent = previousTotalBookings
+        ? ((totalBookings - previousTotalBookings) / previousTotalBookings) * 100
+        : null;
+
+      const topServices = serviceGroups.map((group) => ({
+        serviceId: group.serviceId || null,
+        serviceName: group.serviceName,
+        bookings: group._count?._all ?? 0,
+        sharePercent: totalBookings ? (group._count?._all ?? 0) / totalBookings * 100 : 0,
+      })).sort((a, b) => b.bookings - a.bookings).slice(0, 5);
+
+      const sampled = sampledBookings.slice(0, sampleLimit);
+      const limitReached = sampledBookings.length > sampleLimit;
+      const timeZone = business.timezone || "Asia/Phnom_Penh";
+      const weekdayCounts = new Map();
+      const hourCounts = new Map();
+      const timeFormatter = new Intl.DateTimeFormat("en-US", {
+        timeZone, weekday: "long", hour: "2-digit", hourCycle: "h23",
+      });
+      for (const booking of sampled) {
+        const parts = timeFormatter.formatToParts(new Date(booking.startsAt));
+        const weekday = parts.find((part) => part.type === "weekday")?.value;
+        const hour = parts.find((part) => part.type === "hour")?.value;
+        if (weekday) weekdayCounts.set(weekday, (weekdayCounts.get(weekday) || 0) + 1);
+        if (hour) hourCounts.set(hour, (hourCounts.get(hour) || 0) + 1);
+      }
+      const peakDays = [...weekdayCounts.entries()]
+        .map(([day, bookings]) => ({ day, bookings }))
+        .sort((a, b) => b.bookings - a.bookings).slice(0, 3);
+      const peakTimes = [...hourCounts.entries()]
+        .map(([hour, bookings]) => ({ time: hour + ":00", bookings }))
+        .sort((a, b) => b.bookings - a.bookings || a.time.localeCompare(b.time)).slice(0, 3);
+      const availabilityByDay = new Map(savedAvailability.map((day) => [day.weekday, day]));
+      const openDaysPerWeek = defaultWeeklyAvailability.filter((day) =>
+        !(availabilityByDay.get(day.weekday) || day).isClosed).length;
+
+      const recommendations = [];
+      if (!totalBookings) {
+        recommendations.push({
+          type: "DEMAND", title: "Bring your booking page to more customers",
+          reason: "No appointments were recorded in this reporting period.",
+          action: "Share the customer booking page through your existing customer channels and track the first requests.",
+        });
+      } else if (totalBookings < 5) {
+        recommendations.push({
+          type: "DATA", title: "Build a stronger booking sample",
+          reason: "Only " + totalBookings + " appointments were recorded in this period.",
+          action: "Keep recording every request and completed appointment before making major schedule or pricing changes.",
+        });
+      }
+      if (totalBookings >= 5 && cancellationRate >= 15) {
+        recommendations.push({
+          type: "CANCELLATION", title: "Reduce appointment cancellations",
+          reason: cancellationRate.toFixed(0) + "% of recorded appointments were canceled.",
+          action: "Test a clear confirmation policy and a reminder before the appointment; compare the next reporting period.",
+        });
+      }
+      if (attendedOrMissed >= 5 && noShowRate >= 10) {
+        recommendations.push({
+          type: "NO_SHOW", title: "Improve appointment attendance",
+          reason: noShowRate.toFixed(0) + "% of completed or no-show appointments were marked as no-shows.",
+          action: "Test an opt-in reminder and a simple reconfirmation step before reserving staff time.",
+        });
+      }
+      if (uniqueCustomers >= 5 && repeatBookingRate < 30) {
+        recommendations.push({
+          type: "RETENTION", title: "Create a reason for customers to book again",
+          reason: "Only " + repeatBookingRate.toFixed(0) + "% of identifiable customers booked more than once in this period.",
+          action: "Test a follow-up service package or a return-visit reminder, contacting customers only with appropriate consent.",
+        });
+      }
+      if (topServices[0]?.bookings >= 3) {
+        recommendations.push({
+          type: "SERVICE", title: "Test an add-on for " + topServices[0].serviceName,
+          reason: "This was the most requested service with " + topServices[0].bookings + " bookings in the period.",
+          action: "Offer one relevant add-on or package and measure whether customers choose it.",
+        });
+      }
+      if (peakTimes.length && sampled.length >= 5) {
+        recommendations.push({
+          type: "CAPACITY", title: "Match staff coverage to peak demand",
+          reason: "The busiest observed booking hour was " + peakTimes[0].time + ".",
+          action: "Review staff coverage and available appointment slots around this hour before extending opening times.",
+        });
+      }
+
+      return {
+        periodDays: query.days,
+        periodStart,
+        periodEnd: now,
+        bookings: {
+          total: totalBookings, requested, confirmed, completed, canceled, noShow,
+          previousTotal: previousTotalBookings, changePercent: bookingChangePercent,
+        },
+        customers: { uniqueCustomers, repeatCustomers, repeatBookingRate },
+        rates: { cancellationRate, noShowRate },
+        topServices,
+        peakDays,
+        peakTimes,
+        upcomingNext7Days,
+        openDaysPerWeek,
+        recommendations: recommendations.slice(0, 5),
+        sample: { analysedBookings: sampled.length, limit: sampleLimit, limitReached },
+      };
+    }));
+
   app.get("/api/v1/businesses/:businessId/bookings", tenantRoute(roles.read, async ({ context, request, reply }) => {
     const business = await prisma.business.findFirst({ where: { id: context.businessId }, select: { type: true } });
     if (!["CLINIC", "SERVICE"].includes(business?.type)) return sendError(reply, 403, "booking_not_available_for_business_type");

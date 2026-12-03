@@ -195,6 +195,112 @@ test("public service availability returns future slots for the selected service 
   await app.close();
 });
 
+
+test("service booking intelligence returns tenant-scoped demand, repeat-visit and attendance insights", async () => {
+  const prisma = basePrisma();
+  const now = Date.now();
+  const currentStarts = [1, 2, 3, 4, 5].map((daysAgo) => new Date(now - daysAgo * 86400000));
+  const sampledBookings = currentStarts.map((startsAt) => ({ startsAt }));
+  let currentQuerySeen = false;
+  let previousQuerySeen = false;
+
+  prisma.business = { findFirst: async ({ where }) => {
+    assert.deepEqual(where, { id: "tenant-one" });
+    return { type: "SERVICE", timezone: "Asia/Phnom_Penh" };
+  } };
+  prisma.booking = {
+    groupBy: async ({ by, where }) => {
+      assert.equal(where.businessId, "tenant-one");
+      if (by.includes("status")) {
+        if (where.startsAt.gte.getTime() < now - 45 * 86400000) {
+          previousQuerySeen = true;
+          return [{ status: "CONFIRMED", _count: { _all: 2 } }];
+        }
+        currentQuerySeen = true;
+        return [
+          { status: "COMPLETED", _count: { _all: 2 } },
+          { status: "CANCELED", _count: { _all: 1 } },
+          { status: "NO_SHOW", _count: { _all: 1 } },
+          { status: "REQUESTED", _count: { _all: 1 } },
+        ];
+      }
+      if (by.includes("serviceName")) {
+        return [
+          { serviceId: "service-a", serviceName: "Consultation", _count: { _all: 3 } },
+          { serviceId: "service-b", serviceName: "Follow-up", _count: { _all: 2 } },
+        ];
+      }
+      if (by.includes("customerId")) {
+        return [
+          { customerId: "customer-a", _count: { _all: 2 } },
+          { customerId: "customer-b", _count: { _all: 1 } },
+          { customerId: "customer-c", _count: { _all: 1 } },
+          { customerId: "customer-d", _count: { _all: 1 } },
+        ];
+      }
+      throw new Error("Unexpected booking groupBy");
+    },
+    findMany: async ({ where, take }) => {
+      assert.equal(where.businessId, "tenant-one");
+      assert.equal(take, 501);
+      return sampledBookings;
+    },
+    count: async ({ where }) => {
+      assert.deepEqual(where, {
+        businessId: "tenant-one",
+        startsAt: { gt: where.startsAt.gt, lte: where.startsAt.lte },
+        status: { not: "CANCELED" },
+      });
+      return 2;
+    },
+  };
+  prisma.businessAvailability = {
+    findMany: async ({ where }) => {
+      assert.deepEqual(where, { businessId: "tenant-one" });
+      return [{ weekday: 0, isClosed: true }, { weekday: 1, isClosed: false }];
+    },
+  };
+
+  const app = createApiServer({ prisma, botToken: token });
+  const response = await app.inject({
+    method: "GET",
+    url: "/api/v1/businesses/tenant-one/dashboard/booking-intelligence?days=30",
+    headers,
+  });
+  assert.equal(response.statusCode, 200, response.body);
+  const result = response.json();
+  assert.equal(result.bookings.total, 5);
+  assert.equal(result.bookings.completed, 2);
+  assert.equal(result.bookings.requested, 1);
+  assert.equal(result.bookings.canceled, 1);
+  assert.equal(result.bookings.noShow, 1);
+  assert.equal(result.bookings.changePercent, 150);
+  assert.equal(result.customers.uniqueCustomers, 4);
+  assert.equal(result.customers.repeatCustomers, 1);
+  assert.equal(result.customers.repeatBookingRate, 25);
+  assert.equal(result.topServices[0].serviceName, "Consultation");
+  assert.equal(result.upcomingNext7Days, 2);
+  assert.equal(result.sample.analysedBookings, 5);
+  assert.equal(result.sample.limitReached, false);
+  assert.ok(result.peakDays.length > 0);
+  assert.ok(result.peakTimes.length > 0);
+  assert.equal(currentQuerySeen, true);
+  assert.equal(previousQuerySeen, true);
+  await app.close();
+
+  const nonService = basePrisma();
+  nonService.business = { findFirst: async () => ({ type: "RESTAURANT", timezone: "Asia/Phnom_Penh" }) };
+  const deniedApp = createApiServer({ prisma: nonService, botToken: token });
+  const denied = await deniedApp.inject({
+    method: "GET",
+    url: "/api/v1/businesses/tenant-one/dashboard/booking-intelligence",
+    headers,
+  });
+  assert.equal(denied.statusCode, 403);
+  assert.equal(denied.json().error, "booking_not_available_for_business_type");
+  await deniedApp.close();
+});
+
 test("Smart AI dashboard returns completed revenue and tenant-safe sales insights", async () => {
   const prisma = basePrisma();
   let firstGroupWhere;
