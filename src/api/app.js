@@ -1189,6 +1189,9 @@ export function createApiServer({
       if (typeof sendTelegramMessage !== "function" || getTelegramStatus() !== "running") {
         return sendError(reply, 503, "telegram_bot_not_ready");
       }
+      if (!publicTrackingOrigin) {
+        return sendError(reply, 503, "campaign_tracking_not_configured");
+      }
       const campaignId = parse(idSchema, request.params.campaignId);
       if (!campaignId) return sendError(reply, 400, "invalid_request");
       const campaign = await prisma.marketingCampaign.findFirst({
@@ -1235,6 +1238,18 @@ export function createApiServer({
         });
       }
 
+      const tokenExpiry = new Date(Date.now() + 30 * 86400000);
+      const trackedRecipients = recipients.map((customer) => {
+        const token = randomBytes(24).toString("base64url");
+        return {
+          ...customer,
+          token,
+          tokenHash: createHash("sha256").update(token).digest("hex"),
+          trackingUrl: new URL(`/c/${token}`, publicTrackingOrigin).toString(),
+        };
+      });
+      const trackingByCustomer = new Map(trackedRecipients.map((recipient) => [recipient.id, recipient]));
+
       const delivery = await prisma.$transaction(async (tx) => {
         const created = await tx.marketingCampaignDelivery.create({
           data: {
@@ -1246,11 +1261,21 @@ export function createApiServer({
           },
         });
         await tx.campaignDeliveryRecipient.createMany({
-          data: recipients.map((customer) => ({
+          data: trackedRecipients.map((customer) => ({
             businessId: context.businessId,
             deliveryId: created.id,
             customerId: customer.id,
             telegramChatId: customer.telegramId,
+          })),
+        });
+        await tx.campaignAttribution.createMany({
+          data: trackedRecipients.map((customer) => ({
+            businessId: context.businessId,
+            campaignId,
+            deliveryId: created.id,
+            customerId: customer.id,
+            tokenHash: customer.tokenHash,
+            tokenExpiresAt: tokenExpiry,
           })),
         });
         return created;
@@ -1290,15 +1315,29 @@ export function createApiServer({
         });
         if (claimed.count !== 1) continue;
         try {
-          const telegramResult = await sendTelegramMessage(Number(recipient.telegramChatId), messageText);
+          const trackedRecipient = trackingByCustomer.get(recipient.customerId);
+          if (!trackedRecipient) throw new Error("campaign_tracking_token_missing");
+          const telegramResult = await sendTelegramMessage(Number(recipient.telegramChatId), messageText, {
+            reply_markup: {
+              inline_keyboard: [[{ text: "View this offer", url: trackedRecipient.trackingUrl }]],
+            },
+          });
+          const sentAt = new Date();
           await prisma.campaignDeliveryRecipient.updateMany({
             where: { id: recipient.id, businessId: context.businessId, status: "SENDING" },
             data: {
               status: "SENT",
               telegramMessageId: Number.isInteger(telegramResult?.message_id) ? telegramResult.message_id : null,
-              sentAt: new Date(),
+              sentAt,
               lastError: null,
             },
+          });
+          await prisma.campaignAttribution.updateMany({
+            where: {
+              businessId: context.businessId, campaignId,
+              deliveryId: delivery.id, customerId: recipient.customerId, sentAt: null,
+            },
+            data: { sentAt },
           });
         } catch (error) {
           const errorCode = error?.response?.error_code;
