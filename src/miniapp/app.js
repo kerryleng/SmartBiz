@@ -591,6 +591,72 @@
           card.append(node("b", value), node("span", label)); metrics.append(card);
         });
         reviewContent.append(metrics);
+
+        // Visual trends are calculated from completed order records already loaded for this dashboard.
+        const periodStart = new Date(Date.now() - (data.periodDays - 1) * 86400000);
+        periodStart.setHours(0, 0, 0, 0);
+        const dailyBuckets = Array.from({ length: data.periodDays }, (_, index) => {
+          const date = new Date(periodStart);
+          date.setDate(date.getDate() + index);
+          return { date, revenue: 0, sales: 0 };
+        });
+        const currencyOrders = orders.filter((order) =>
+          order.status === "COMPLETED"
+          && (order.currency || state.business.currency) === state.business.currency
+          && new Date(order.createdAt) >= periodStart
+          && new Date(order.createdAt) < new Date(periodStart.getTime() + data.periodDays * 86400000));
+        currencyOrders.forEach((order) => {
+          const dayIndex = Math.floor((new Date(order.createdAt).setHours(0, 0, 0, 0) - periodStart.getTime()) / 86400000);
+          if (dailyBuckets[dayIndex]) {
+            dailyBuckets[dayIndex].revenue += Number(order.total || 0);
+            dailyBuckets[dayIndex].sales += 1;
+          }
+        });
+        const chartGrid = node("div", undefined, "review-chart-grid");
+        const makeTrendChart = (heading, field, color, formatter) => {
+          const chartPanel = node("section", undefined, "review-subpanel review-chart-panel");
+          chartPanel.append(node("h3", heading));
+          const values = dailyBuckets.map((bucket) => bucket[field]);
+          const maxValue = Math.max(1, ...values);
+          const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+          svg.setAttribute("viewBox", "0 0 600 170");
+          svg.setAttribute("role", "img");
+          svg.setAttribute("aria-label", heading + " over " + data.periodDays + " days");
+          svg.classList.add("review-trend-chart");
+          const baseline = document.createElementNS("http://www.w3.org/2000/svg", "line");
+          baseline.setAttribute("x1", "12"); baseline.setAttribute("x2", "588");
+          baseline.setAttribute("y1", "137"); baseline.setAttribute("y2", "137");
+          baseline.setAttribute("stroke", "currentColor"); baseline.setAttribute("opacity", ".18");
+          svg.append(baseline);
+          const step = 576 / dailyBuckets.length;
+          dailyBuckets.forEach((bucket, index) => {
+            const bar = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+            const barWidth = Math.max(2, Math.min(22, step * .62));
+            const height = bucket[field] > 0 ? Math.max(3, bucket[field] / maxValue * 112) : 2;
+            bar.setAttribute("x", String(12 + index * step + (step - barWidth) / 2));
+            bar.setAttribute("y", String(137 - height));
+            bar.setAttribute("width", String(barWidth));
+            bar.setAttribute("height", String(height));
+            bar.setAttribute("rx", "3");
+            bar.setAttribute("fill", color);
+            const title = document.createElementNS("http://www.w3.org/2000/svg", "title");
+            title.textContent = bucket.date.toLocaleDateString() + ": " + formatter(bucket[field]);
+            bar.append(title); svg.append(bar);
+          });
+          const startLabel = node("span", dailyBuckets[0]?.date.toLocaleDateString(undefined, { month: "short", day: "numeric" }) || "");
+          const endLabel = node("span", dailyBuckets[dailyBuckets.length - 1]?.date.toLocaleDateString(undefined, { month: "short", day: "numeric" }) || "");
+          const labels = node("div", undefined, "review-chart-labels"); labels.append(startLabel, endLabel);
+          chartPanel.append(svg, labels);
+          chartPanel.append(node("p", values.some((value) => value > 0) ? "Based on completed orders only." : "No completed orders recorded in this period.", "muted"));
+          return chartPanel;
+        };
+        chartGrid.append(
+          makeTrendChart("Revenue trend · " + state.business.currency, "revenue", "#3478F6",
+            (value) => state.business.currency + " " + Number(value).toFixed(2)),
+          makeTrendChart("Sales volume", "sales", "#0D9B8A", (value) => value + " orders")
+        );
+        reviewContent.append(chartGrid);
+
         const topPanel = node("section", undefined, "review-subpanel");
         topPanel.append(node("h3", state.business.type === "RESTAURANT" ? "Top-selling menu items" : "Top-selling products"));
         topPanel.append(node("p", "Ranked by units in completed orders. Change compares with the previous period."));
