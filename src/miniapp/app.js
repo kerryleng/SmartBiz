@@ -377,11 +377,40 @@
       const consentLabel = node("label", "Customer explicitly agreed to receive marketing updates");
       consentLabel.htmlFor = "customer-marketing-opt-in";
       const consent = node("input"); consent.id = "customer-marketing-opt-in"; consent.name = "marketingOptIn"; consent.type = "checkbox";
-      form.append(consentLabel,consent);
+      form.append(consentLabel,consent,node("p","Only opt a customer in after they have explicitly agreed. Existing preferences can be updated below."));
       const submit = node("button", "Save customer", "primary"); submit.type = "submit"; form.append(submit);
-      root.append(form, listPanel("Customers", records,
-        (x) => x.displayName || [x.firstName, x.lastName].filter(Boolean).join(" ") || "Unnamed customer",
-        (x) => [x.phone || x.email || "", x.marketingOptIn ? "Marketing opted in" : "No marketing consent"].filter(Boolean).join(" · ")));
+      const customerPanel = node("section", undefined, "panel");
+      customerPanel.append(node("h2", "Customer list"));
+      if (!records.length) customerPanel.append(node("p", "No customers yet."));
+      const canManageConsent = ["OWNER","ADMIN","MANAGER"].includes(state.business.role);
+      records.forEach((customer) => {
+        const card = node("article", undefined, "item");
+        const name = customer.displayName || [customer.firstName,customer.lastName].filter(Boolean).join(" ") || "Unnamed customer";
+        card.append(node("strong", name));
+        const contact = [customer.phone,customer.email].filter(Boolean).join(" · ");
+        if (contact) card.append(node("small", contact, "crm-contact"));
+        card.append(node("small", customer.marketingOptIn ? "Marketing: opted in" : "Marketing: not opted in", "crm-contact"));
+        if (customer.marketingConsentUpdatedAt) {
+          card.append(node("small", `Preference updated: ${new Date(customer.marketingConsentUpdatedAt).toLocaleString()}`, "crm-contact"));
+        }
+        const consentButton = node("button", customer.marketingOptIn ? "Remove marketing consent" : "Record marketing opt-in", "secondary");
+        consentButton.type = "button";
+        consentButton.disabled = !canManageConsent;
+        consentButton.addEventListener("click", async () => {
+          consentButton.disabled = true;
+          try {
+            const nextValue = !customer.marketingOptIn;
+            await api(base + `/customers/${encodeURIComponent(customer.id)}/marketing-consent`, {
+              method: "PATCH", body: JSON.stringify({ marketingOptIn: nextValue }),
+            });
+            message(nextValue ? "Marketing opt-in recorded." : "Marketing consent removed.", "success");
+            await renderView();
+          } catch (error) { message(error.message, "error"); consentButton.disabled = false; }
+        });
+        card.append(consentButton);
+        customerPanel.append(card);
+      });
+      root.append(form,customerPanel);
     } else if (state.view === "orders") {
       const [records, products, customers] = await Promise.all([api(base + "/orders"), api(base + "/products?status=ACTIVE"), api(base + "/customers")]);
       const form = node("form", undefined, "panel"); form.dataset.create = "order";
