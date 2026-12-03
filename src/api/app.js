@@ -401,7 +401,6 @@ export function createApiServer({
       const previousByCurrency = new Map(previousRevenueGroups.map((group) => [
         group.currency, Number(group._sum?.total ?? 0),
       ]));
-      const lifetimeByCustomer = groupCustomerPurchases(lifetimeCustomerGroups);
       const lifetimeRevenueByCurrency = {};
       const customerCountsByCurrency = {};
       for (const group of lifetimeCustomerGroups) {
