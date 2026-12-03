@@ -686,13 +686,13 @@ test("merchant onboarding and tenant workflows persist safely in PostgreSQL", as
       } },
     });
     assert.ok(retentionContact.lastSentAt instanceof Date);
-    const retentionCooldownRun = await app.inject({
-      method: "POST",
-      url: "/api/v1/businesses/" + businessA.businessId + "/retention-automation/run-now",
-      headers: ownerHeaders, payload: {},
+    await prisma.customerRetentionAutomation.update({
+      where: { businessId: businessA.businessId },
+      data: { nextRunAt: new Date(Date.now() - 1000) },
     });
-    assert.equal(retentionCooldownRun.statusCode, 200, retentionCooldownRun.body);
-    assert.equal(retentionCooldownRun.json().status, "NO_AUDIENCE");
+    const scheduledTick = await retentionRunner.runDueAutomations();
+    assert.equal(scheduledTick.checked, 1);
+    assert.equal(scheduledTick.results[0].status, "NO_AUDIENCE");
     assert.equal(sentTelegramMessages.length, 2, "the cooldown prevents a second message");
     const retentionHistory = await app.inject({
       method: "GET",
