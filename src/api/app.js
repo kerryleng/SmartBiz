@@ -931,7 +931,7 @@ export function createApiServer({
 
       const current = await prisma.order.findFirst({
         where: { id: orderId, businessId: context.businessId },
-        select: { id: true, status: true },
+        select: { id: true, status: true, customerId: true, createdAt: true, campaignAttributionId: true },
       });
       if (!current) return sendError(reply, 404, "order_not_found");
       const allowedNextStatuses = orderStatusTransitions[current.status] ?? [];
@@ -945,9 +945,27 @@ export function createApiServer({
       }
 
       const updated = await prisma.$transaction(async (tx) => {
+        let campaignAttributionId = current.campaignAttributionId ?? null;
+        if (body.status === "COMPLETED" && !campaignAttributionId && current.customerId) {
+          const eligibleTouch = await tx.campaignAttribution.findFirst({
+            where: {
+              businessId: context.businessId,
+              customerId: current.customerId,
+              sentAt: { not: null },
+              clickedAt: { lte: current.createdAt },
+              attributionExpiresAt: { gte: current.createdAt },
+            },
+            orderBy: { clickedAt: "desc" },
+            select: { id: true },
+          });
+          campaignAttributionId = eligibleTouch?.id ?? null;
+        }
         const changed = await tx.order.updateMany({
           where: { id: orderId, businessId: context.businessId, status: current.status },
-          data: { status: body.status },
+          data: {
+            status: body.status,
+            ...(campaignAttributionId ? { campaignAttributionId } : {}),
+          },
         });
         if (changed.count !== 1) {
           throw Object.assign(new Error("Order changed concurrently."), { code: "P2034" });
