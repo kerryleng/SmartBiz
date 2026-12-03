@@ -28,7 +28,17 @@ test("merchant onboarding and tenant workflows persist safely in PostgreSQL", as
   const ownerHeaders = authHeaders(ownerId, "Owner");
   const otherHeaders = authHeaders(otherOwnerId, "Other");
   const staffHeaders = authHeaders(staffId, "Staff");
-  const app = createApiServer({ prisma, botToken: token });
+  const sentTelegramMessages = [];
+  const app = createApiServer({
+    prisma,
+    botToken: token,
+    getTelegramStatus: () => "running",
+    getTelegramBotUsername: () => "SmartBizIntegrationBot",
+    sendTelegramMessage: async (chatId, message) => {
+      sentTelegramMessages.push({ chatId, message });
+      return { message_id: 7001 + sentTelegramMessages.length };
+    },
+  });
   const createdBusinessIds = [];
 
   try {
@@ -90,6 +100,24 @@ test("merchant onboarding and tenant workflows persist safely in PostgreSQL", as
     assert.equal(customer.marketingOptIn, true);
     assert.ok(customer.marketingConsentUpdatedAt);
 
+    const telegramLink = await app.inject({
+      method: "POST",
+      url: `/api/v1/businesses/${businessA.businessId}/customers/${customer.id}/telegram-link`,
+      headers: ownerHeaders,
+      payload: {},
+    });
+    assert.equal(telegramLink.statusCode, 201, telegramLink.body);
+    assert.match(telegramLink.json().startUrl, /^https:\/\/t\.me\/SmartBizIntegrationBot\?start=link_/);
+    const linkRecord = await prisma.customerTelegramLink.findFirst({
+      where: { businessId: businessA.businessId, customerId: customer.id },
+    });
+    assert.ok(linkRecord);
+    assert.equal(linkRecord.usedAt, null);
+    await prisma.customer.update({
+      where: { businessId_id: { businessId: businessA.businessId, id: customer.id } },
+      data: { telegramId: BigInt(ownerId + 9000) },
+    });
+
     const campaignResponse = await app.inject({
       method: "POST",
       url: `/api/v1/businesses/${businessA.businessId}/marketing/campaigns`,
@@ -106,8 +134,41 @@ test("merchant onboarding and tenant workflows persist safely in PostgreSQL", as
     });
     assert.equal(campaignAudience.statusCode, 200, campaignAudience.body);
     assert.equal(campaignAudience.json().audienceCount, 1);
+    assert.equal(campaignAudience.json().telegramLinkedCount, 1);
     assert.equal(campaignAudience.json().recipients[0].id, customer.id);
+    assert.equal(campaignAudience.json().recipients[0].telegramLinked, true);
     assert.equal(campaignAudience.json().optedInOnly, true);
+
+    const sendCampaign = await app.inject({
+      method: "POST",
+      url: `/api/v1/businesses/${businessA.businessId}/marketing/campaigns/${campaignId}/send`,
+      headers: ownerHeaders,
+      payload: {},
+    });
+    assert.equal(sendCampaign.statusCode, 200, sendCampaign.body);
+    assert.equal(sendCampaign.json().status, "SENT");
+    assert.equal(sendCampaign.json().sentCount, 1);
+    assert.equal(sendCampaign.json().failedCount, 0);
+    assert.equal(sendCampaign.json().skippedCount, 0);
+    assert.equal(sentTelegramMessages.length, 1);
+    assert.equal(sentTelegramMessages[0].chatId, ownerId + 9000);
+    assert.match(sentTelegramMessages[0].message, /Thanks for shopping with us!/);
+    const duplicateCampaignSend = await app.inject({
+      method: "POST",
+      url: `/api/v1/businesses/${businessA.businessId}/marketing/campaigns/${campaignId}/send`,
+      headers: ownerHeaders,
+      payload: {},
+    });
+    assert.equal(duplicateCampaignSend.statusCode, 409);
+    assert.equal(duplicateCampaignSend.json().error, "campaign_already_delivered");
+    assert.equal(sentTelegramMessages.length, 1);
+    const campaignDelivery = await prisma.marketingCampaignDelivery.findUnique({
+      where: { businessId_campaignId: { businessId: businessA.businessId, campaignId } },
+      include: { recipients: true },
+    });
+    assert.equal(campaignDelivery.recipients.length, 1);
+    assert.equal(campaignDelivery.recipients[0].status, "SENT");
+    assert.equal(campaignDelivery.recipients[0].attempts, 1);
 
     const orderResponse = await app.inject({
       method: "POST", url: `/api/v1/businesses/${businessA.businessId}/orders`,
@@ -262,8 +323,8 @@ test("merchant onboarding and tenant workflows persist safely in PostgreSQL", as
       method: "PATCH", url: `/api/v1/businesses/${businessA.businessId}/marketing/campaigns/${campaignId}`,
       headers: ownerHeaders, payload: { status: "ARCHIVED" },
     });
-    assert.equal(archiveCampaign.statusCode, 200);
-    assert.equal(archiveCampaign.json().status, "ARCHIVED");
+    assert.equal(archiveCampaign.statusCode, 409);
+    assert.equal(archiveCampaign.json().error, "campaign_already_delivered");
 
     const paymentResponse = await app.inject({
       method: "POST",

@@ -105,6 +105,21 @@ enum LoyaltyTransactionType {
   ADJUST
 }
 
+enum CampaignDeliveryStatus {
+  SENDING
+  SENT
+  PARTIAL
+  FAILED
+}
+
+enum CampaignRecipientStatus {
+  PENDING
+  SENDING
+  SENT
+  FAILED
+  SKIPPED
+}
+
 model User {
   id          String   @id @default(cuid())
   telegramId  BigInt   @unique
@@ -121,6 +136,8 @@ model User {
   createdBusinesses Business[] @relation("BusinessCreator")
   createdCampaigns MarketingCampaign[] @relation("CampaignCreator")
   loyaltyTransactions LoyaltyTransaction[] @relation("LoyaltyTransactionCreator")
+  createdTelegramLinks CustomerTelegramLink[] @relation("TelegramCustomerLinkCreator")
+  startedCampaignDeliveries MarketingCampaignDelivery[] @relation("CampaignDeliveryStarter")
 
   @@index([username])
 }
@@ -154,6 +171,9 @@ model Business {
   marketingCampaigns MarketingCampaign[]
   loyaltyAccounts LoyaltyAccount[]
   loyaltyTransactions LoyaltyTransaction[]
+  telegramCustomerLinks CustomerTelegramLink[]
+  campaignDeliveries MarketingCampaignDelivery[]
+  campaignDeliveryRecipients CampaignDeliveryRecipient[]
 
   @@index([type, isActive])
   @@index([createdByUserId])
@@ -274,6 +294,8 @@ model Customer {
   orders   Order[]
   bookings Booking[]
   loyaltyAccount LoyaltyAccount?
+  telegramLinks CustomerTelegramLink[]
+  campaignDeliveryRecipients CampaignDeliveryRecipient[]
 
   @@unique([businessId, id])
   @@unique([businessId, telegramId])
@@ -451,9 +473,75 @@ model MarketingCampaign {
 
   business  Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
   createdBy User     @relation("CampaignCreator", fields: [createdByUserId], references: [id], onDelete: Restrict)
+  delivery MarketingCampaignDelivery?
 
   @@unique([businessId, id])
   @@index([businessId, status, createdAt])
+}
+
+model CustomerTelegramLink {
+  id              String   @id @default(cuid())
+  businessId      String
+  customerId      String
+  tokenHash       String   @unique
+  expiresAt       DateTime
+  usedAt          DateTime?
+  createdByUserId String
+  createdAt       DateTime @default(now())
+
+  business  Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  customer  Customer @relation(fields: [businessId, customerId], references: [businessId, id], onDelete: Cascade)
+  createdBy User     @relation("TelegramCustomerLinkCreator", fields: [createdByUserId], references: [id], onDelete: Restrict)
+
+  @@unique([businessId, id])
+  @@index([businessId, customerId, createdAt])
+  @@index([expiresAt, usedAt])
+}
+
+model MarketingCampaignDelivery {
+  id              String                 @id @default(cuid())
+  businessId      String
+  campaignId      String
+  status          CampaignDeliveryStatus @default(SENDING)
+  audienceCount   Int                    @default(0)
+  sentCount       Int                    @default(0)
+  failedCount     Int                    @default(0)
+  skippedCount    Int                    @default(0)
+  startedByUserId String
+  startedAt       DateTime               @default(now())
+  finishedAt      DateTime?
+
+  business  Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  campaign  MarketingCampaign @relation(fields: [businessId, campaignId], references: [businessId, id], onDelete: Cascade)
+  startedBy User     @relation("CampaignDeliveryStarter", fields: [startedByUserId], references: [id], onDelete: Restrict)
+  recipients CampaignDeliveryRecipient[]
+
+  @@unique([businessId, id])
+  @@unique([businessId, campaignId])
+  @@index([businessId, status, startedAt])
+}
+
+model CampaignDeliveryRecipient {
+  id                String                  @id @default(cuid())
+  businessId        String
+  deliveryId        String
+  customerId        String
+  telegramChatId    BigInt
+  status            CampaignRecipientStatus @default(PENDING)
+  attempts          Int                     @default(0)
+  telegramMessageId Int?
+  lastError         String?
+  sentAt            DateTime?
+  createdAt         DateTime                @default(now())
+  updatedAt         DateTime                @updatedAt
+
+  business  Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  delivery  MarketingCampaignDelivery @relation(fields: [businessId, deliveryId], references: [businessId, id], onDelete: Cascade)
+  customer  Customer @relation(fields: [businessId, customerId], references: [businessId, id], onDelete: Cascade)
+
+  @@unique([businessId, id])
+  @@unique([businessId, deliveryId, customerId])
+  @@index([businessId, deliveryId, status])
 }
 
 model LoyaltyAccount {

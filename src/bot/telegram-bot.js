@@ -20,10 +20,27 @@ function launchMarkup(url) {
   ]);
 }
 
-export function registerTelegramHandlers(bot, { webAppUrl } = {}) {
+export function registerTelegramHandlers(bot, { webAppUrl, onCustomerLink } = {}) {
   const url = validateWebAppUrl(webAppUrl);
 
   bot.start(async (ctx) => {
+    const payload = String(ctx.startPayload || "");
+    const match = /^link_([A-Za-z0-9_-]{32,64})$/.exec(payload);
+    if (match) {
+      if (typeof onCustomerLink !== "function" || !ctx.from?.id) {
+        return ctx.reply("Customer linking is unavailable right now. Please ask the business for a new link.");
+      }
+      try {
+        const linked = await onCustomerLink(ctx.from.id, match[1]);
+        return ctx.reply(linked
+          ? "Your Telegram account is now linked to the customer record. Thank you!"
+          : "This customer link is invalid, expired, or already used. Please ask the business for a new link.");
+      } catch (error) {
+        console.error("[SMARTBIZ] Telegram customer linking failed:", error);
+        return ctx.reply("We could not complete the link. Please ask the business for a new link.");
+      }
+    }
+
     const message = [
       "Welcome to SmartBiz! 🚀",
       "",

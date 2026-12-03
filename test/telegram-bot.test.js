@@ -90,3 +90,48 @@ test("menu button setup failure is non-fatal and logged", async () => {
   assert.equal(result, false);
   assert.equal(warnings.length, 1);
 });
+
+
+test("Telegram /start consumes a customer-link payload and reports the result", async () => {
+  const { bot, handlers } = fakeBot();
+  const linkedTokens = [];
+  registerTelegramHandlers(bot, {
+    onCustomerLink: async (telegramId, token) => {
+      linkedTokens.push({ telegramId, token });
+      return true;
+    },
+  });
+  let reply = "";
+  await handlers.start({
+    startPayload: "link_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef",
+    from: { id: 123456789 },
+    reply: async (value) => { reply = value; },
+  });
+  assert.deepEqual(linkedTokens, [{
+    telegramId: 123456789,
+    token: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef",
+  }]);
+  assert.match(reply, /now linked to the customer record/);
+});
+
+test("Telegram /start rejects a malformed or expired customer-link payload", async () => {
+  const { bot, handlers } = fakeBot();
+  let callbackCalled = false;
+  registerTelegramHandlers(bot, {
+    onCustomerLink: async () => { callbackCalled = true; return false; },
+  });
+  let reply = "";
+  await handlers.start({
+    startPayload: "link_short",
+    from: { id: 123456789 },
+    reply: async (value) => { reply = value; },
+  });
+  assert.equal(callbackCalled, false);
+  assert.match(reply, /Welcome to SmartBiz/);
+  await handlers.start({
+    startPayload: "link_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef",
+    from: { id: 123456789 },
+    reply: async (value) => { reply = value; },
+  });
+  assert.match(reply, /invalid, expired, or already used/);
+});

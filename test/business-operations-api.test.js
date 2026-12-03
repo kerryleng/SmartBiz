@@ -952,6 +952,7 @@ test("campaign drafts are tenant-owned and audience previews include only opted-
   const prisma = basePrisma();
   let campaignData;
   let audienceWhere;
+  let linkedAudienceWhere;
   prisma.user = { findUnique: async () => ({ id: "user-one" }) };
   prisma.marketingCampaign = {
     create: async ({ data }) => { campaignData = data; return { id: "campaign-new", status: "DRAFT", ...data }; },
@@ -970,10 +971,20 @@ test("campaign drafts are tenant-owned and audience previews include only opted-
     ];
   } };
   prisma.customer = {
-    count: async ({ where }) => { audienceWhere = where; return 1; },
+    count: async ({ where }) => {
+      if (where.telegramId) {
+        linkedAudienceWhere = where;
+        return 1;
+      }
+      audienceWhere = where;
+      return 1;
+    },
     findMany: async ({ where }) => {
       assert.deepEqual(where, audienceWhere);
-      return [{ id: "customer-repeat", displayName: "Sokha", phone: "012345678", marketingConsentUpdatedAt: new Date() }];
+      return [{
+        id: "customer-repeat", displayName: "Sokha", phone: "012345678",
+        marketingConsentUpdatedAt: new Date(), telegramId: 123456n,
+      }];
     },
   };
   const app = createApiServer({ prisma, botToken: token });
@@ -990,9 +1001,15 @@ test("campaign drafts are tenant-owned and audience previews include only opted-
   });
   assert.equal(audience.statusCode, 200, audience.body);
   assert.equal(audience.json().audienceCount, 1);
+  assert.equal(audience.json().telegramLinkedCount, 1);
   assert.equal(audience.json().optedInOnly, true);
+  assert.equal(audience.json().recipients[0].telegramLinked, true);
   assert.deepEqual(audienceWhere, {
     businessId: "tenant-one", marketingOptIn: true, id: { in: ["customer-repeat"] },
+  });
+  assert.deepEqual(linkedAudienceWhere, {
+    businessId: "tenant-one", marketingOptIn: true, telegramId: { not: null },
+    id: { in: ["customer-repeat"] },
   });
   await app.close();
 });
@@ -1035,5 +1052,174 @@ test("loyalty API requires signed direction and records staff-audited points cha
   });
   assert.equal(invalidDirection.statusCode, 400);
   assert.equal(invalidDirection.json().error, "invalid_points_direction");
+  await app.close();
+});
+
+
+test("Telegram customer link requires prior consent and stores only a hashed single-use token", async () => {
+  const prisma = basePrisma();
+  let createdLink;
+  prisma.user = { findUnique: async () => ({ id: "user-one" }) };
+  prisma.customer = { findFirst: async ({ where }) => {
+    assert.deepEqual(where, { id: "customer-a", businessId: "tenant-one" });
+    return { id: "customer-a", marketingOptIn: true, telegramId: null };
+  } };
+  prisma.customerTelegramLink = {
+    create: async ({ data }) => { createdLink = data; return { id: "link-a", ...data }; },
+  };
+  const app = createApiServer({
+    prisma,
+    botToken: token,
+    getTelegramBotUsername: () => "@SmartBizBot",
+  });
+  const response = await app.inject({
+    method: "POST",
+    url: "/api/v1/businesses/tenant-one/customers/customer-a/telegram-link",
+    headers,
+    payload: {},
+  });
+  assert.equal(response.statusCode, 201, response.body);
+  assert.match(response.json().startUrl, /^https:\/\/t\.me\/SmartBizBot\?start=link_[A-Za-z0-9_-]{32}$/);
+  assert.equal(createdLink.businessId, "tenant-one");
+  assert.equal(createdLink.customerId, "customer-a");
+  assert.equal(createdLink.createdByUserId, "user-one");
+  assert.match(createdLink.tokenHash, /^[a-f0-9]{64}$/);
+  assert.ok(createdLink.expiresAt.getTime() > Date.now());
+  assert.equal(createdLink.expiresAt.getTime() - Date.now() <= 86400000, true);
+  assert.equal(createdLink.usedAt, undefined);
+  await app.close();
+});
+
+test("Telegram campaign sends once to linked opted-in customers and skips revoked consent", async () => {
+  const prisma = basePrisma();
+  let deliveryCreated = false;
+  let deliveryCreateData;
+  let createdRecipients = [];
+  const storedRecipients = [];
+  const telegramCalls = [];
+  let deliverySummary;
+  prisma.user = { findUnique: async () => ({ id: "user-one" }) };
+  prisma.marketingCampaign = {
+    findFirst: async ({ where }) => {
+      assert.deepEqual(where, { id: "campaign-a", businessId: "tenant-one" });
+      return {
+        id: "campaign-a", name: "Weekend offer", message: "Visit us this weekend!",
+        promotionText: "Free drink with lunch", audienceSegment: "ALL", status: "DRAFT",
+        business: { name: "Kerry Cafe" },
+        delivery: deliveryCreated ? { id: "delivery-a" } : null,
+      };
+    },
+  };
+  prisma.order = { groupBy: async () => [] };
+  prisma.customer = {
+    findMany: async ({ where, take }) => {
+      assert.deepEqual(where, {
+        businessId: "tenant-one", marketingOptIn: true, telegramId: { not: null },
+      });
+      assert.equal(take, 101);
+      return [
+        { id: "customer-active", telegramId: 111111111n },
+        { id: "customer-revoked", telegramId: 222222222n },
+      ];
+    },
+    findFirst: async ({ where }) => where.id === "customer-active" ? { id: where.id } : null,
+  };
+  prisma.$transaction = async (callback, options) => {
+    assert.deepEqual(options, { isolationLevel: "Serializable" });
+    return callback({
+      marketingCampaignDelivery: {
+        create: async ({ data }) => {
+          deliveryCreateData = data;
+          deliveryCreated = true;
+          return { id: "delivery-a", ...data };
+        },
+      },
+      campaignDeliveryRecipient: {
+        createMany: async ({ data }) => {
+          createdRecipients = data;
+          data.forEach((row,index) => storedRecipients.push({
+            id: `recipient-${index+1}`, ...row, status: "PENDING", attempts: 0,
+          }));
+          return { count: data.length };
+        },
+      },
+    });
+  };
+  prisma.campaignDeliveryRecipient = {
+    findMany: async ({ where }) => storedRecipients.filter((row) => row.status === where.status),
+    updateMany: async ({ where, data }) => {
+      const found = storedRecipients.find((row) => row.id === where.id && row.status === where.status);
+      if (!found) return { count: 0 };
+      const updates = { ...data };
+      if (updates.attempts?.increment) {
+        found.attempts += updates.attempts.increment;
+        delete updates.attempts;
+      }
+      Object.assign(found, updates);
+      return { count: 1 };
+    },
+    count: async ({ where }) => storedRecipients.filter((row) => row.status === where.status).length,
+  };
+  prisma.marketingCampaignDelivery = {
+    update: async ({ data }) => {
+      deliverySummary = data;
+      return { id: "delivery-a", ...data, recipients: storedRecipients.map(({ telegramChatId, ...row }) => row) };
+    },
+  };
+  const app = createApiServer({
+    prisma,
+    botToken: token,
+    getTelegramStatus: () => "running",
+    sendTelegramMessage: async (chatId, message) => {
+      telegramCalls.push({ chatId, message });
+      return { message_id: 901 };
+    },
+  });
+  const response = await app.inject({
+    method: "POST",
+    url: "/api/v1/businesses/tenant-one/marketing/campaigns/campaign-a/send",
+    headers,
+    payload: {},
+  });
+  assert.equal(response.statusCode, 200, response.body);
+  assert.equal(deliveryCreateData.audienceCount, 2);
+  assert.equal(createdRecipients.length, 2);
+  assert.deepEqual(telegramCalls, [{
+    chatId: 111111111,
+    message: "Weekend offer\n\nVisit us this weekend!\n\nFree drink with lunch\n\n— Kerry Cafe",
+  }]);
+  assert.equal(response.json().status, "PARTIAL");
+  assert.equal(response.json().sentCount, 1);
+  assert.equal(response.json().failedCount, 0);
+  assert.equal(response.json().skippedCount, 1);
+  assert.equal(deliverySummary.status, "PARTIAL");
+  assert.equal(storedRecipients[0].status, "SENT");
+  assert.equal(storedRecipients[1].status, "SKIPPED");
+  assert.equal(storedRecipients[0].telegramMessageId, 901);
+  assert.equal(Object.hasOwn(response.json().recipients[0], "telegramChatId"), false);
+
+  const duplicate = await app.inject({
+    method: "POST",
+    url: "/api/v1/businesses/tenant-one/marketing/campaigns/campaign-a/send",
+    headers,
+    payload: {},
+  });
+  assert.equal(duplicate.statusCode, 409);
+  assert.equal(duplicate.json().error, "campaign_already_delivered");
+  assert.equal(telegramCalls.length, 1);
+  await app.close();
+});
+
+test("Telegram campaign send is unavailable when bot delivery is disabled", async () => {
+  const prisma = basePrisma();
+  const app = createApiServer({ prisma, botToken: token });
+  const response = await app.inject({
+    method: "POST",
+    url: "/api/v1/businesses/tenant-one/marketing/campaigns/campaign-a/send",
+    headers,
+    payload: {},
+  });
+  assert.equal(response.statusCode, 503);
+  assert.equal(response.json().error, "telegram_bot_not_ready");
   await app.close();
 });
