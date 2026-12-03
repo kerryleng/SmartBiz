@@ -32,7 +32,9 @@ jobs:
           fi
       - name: Install locked dependencies
         run: npm ci
-      - name: Run unit tests\n        run: npm test\n      - name: Check bot and seed entry points
+      - name: Run unit tests
+        run: npm test
+      - name: Check bot and seed entry points
         run: |
           node --check index.js
           node --check prisma/seed.js
