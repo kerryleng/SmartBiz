@@ -25,6 +25,7 @@ test("serves Telegram Mini App shell with security and cache headers", async () 
   assert.ok(response.body.includes('id="onboarding-form"'));
   assert.ok(response.body.includes("telegram-web-app.js"));
   assert.ok(response.body.includes('data-view="payments">Payments'));
+  assert.ok(response.body.includes('data-view="crm">CRM'));
   await app.close();
 });
 
