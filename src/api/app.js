@@ -399,19 +399,20 @@ export function createApiServer({ prisma, botToken, getTelegramStatus = () => "s
     if (!query) return sendError(reply, 400, "invalid_query");
 
     const purchaseGroups = await prisma.order.groupBy({
-      by: ["customerId"],
+      by: ["customerId", "currency"],
       where: { businessId: context.businessId, status: "COMPLETED", customerId: { not: null } },
       _sum: { total: true },
       _count: { _all: true },
       _max: { createdAt: true },
     });
-    const purchasedCustomerIds = purchaseGroups.map((group) => group.customerId);
+    const purchasesByCustomer = groupCustomerPurchases(purchaseGroups);
+    const purchasedCustomerIds = [...purchasesByCustomer.keys()];
     const segmentCustomerIds = query.segment === "ALL" ? null
       : query.segment === "NO_PURCHASE"
         ? { notIn: purchasedCustomerIds }
-        : { in: purchaseGroups
-          .filter((group) => crmSegment(group._count?._all ?? 0, group._max?.createdAt) === query.segment)
-          .map((group) => group.customerId) };
+        : { in: [...purchasesByCustomer]
+          .filter(([, stats]) => crmSegment(stats.completedOrderCount, stats.lastPurchaseAt) === query.segment)
+          .map(([customerId]) => customerId) };
     const customerWhere = {
       businessId: context.businessId,
       ...(segmentCustomerIds ? { id: segmentCustomerIds } : {}),
@@ -440,7 +441,6 @@ export function createApiServer({ prisma, botToken, getTelegramStatus = () => "s
       },
     });
 
-    const purchasesByCustomer = groupCustomerPurchases(purchaseGroups);
     const now = Date.now();
     const records = customers.map((customer) => {
       const purchases = purchasesByCustomer.get(customer.id);
