@@ -16,6 +16,7 @@ enum BusinessType {
   RESTAURANT
   ONLINE_SELLER
   CLINIC
+  SERVICE
   OTHER
 }
 
@@ -217,6 +218,7 @@ model Business {
   inventoryItems InventoryItem[]
   inventoryMovements InventoryMovement[]
   bookings    Booking[]
+  availability BusinessAvailability[]
   marketingCampaigns MarketingCampaign[]
   loyaltyAccounts LoyaltyAccount[]
   loyaltyTransactions LoyaltyTransaction[]
@@ -346,6 +348,7 @@ model Product {
   sku         String?
   price       Decimal       @db.Decimal(12, 2)
   imageUrl    String?
+  durationMinutes Int?
   status      ProductStatus @default(DRAFT)
   trackInventory Boolean    @default(false)
   createdAt   DateTime      @default(now())
@@ -356,6 +359,7 @@ model Product {
   orderItems OrderItem[]
   inventoryItem InventoryItem?
   inventoryMovements InventoryMovement[]
+  serviceBookings Booking[] @relation("BookingService")
 
   @@unique([businessId, id])
   @@unique([businessId, sku])
@@ -568,10 +572,27 @@ model InventoryMovement {
   @@index([businessId, productId, createdAt])
 }
 
+model BusinessAvailability {
+  id         String   @id @default(cuid())
+  businessId String
+  weekday    Int
+  openTime   String
+  closeTime  String
+  isClosed   Boolean  @default(false)
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  business Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+
+  @@unique([businessId, weekday])
+  @@index([businessId, weekday])
+}
+
 model Booking {
   id          String        @id @default(cuid())
   businessId  String
   customerId  String?
+  serviceId   String?
   reference   String
   serviceName String
   status      BookingStatus @default(REQUESTED)
@@ -583,11 +604,13 @@ model Booking {
 
   business Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
   customer Customer? @relation(fields: [businessId, customerId], references: [businessId, id], onDelete: Restrict)
+  service  Product?  @relation("BookingService", fields: [businessId, serviceId], references: [businessId, id], onDelete: Restrict)
 
   @@unique([businessId, id])
   @@unique([businessId, reference])
   @@index([businessId, startsAt, status])
   @@index([businessId, customerId])
+  @@index([businessId, serviceId, startsAt])
 }
 
 

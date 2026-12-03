@@ -5,11 +5,11 @@
   const sections = ["loading", "workspace-picker", "onboarding", "dashboard"];
   const navigationSections = {
     home: [{ view: "overview", label: "Overview" }],
-    sales: [{ view: "orders", label: "Orders" }, { view: "payments", label: "Payments" }],
+    sales: [{ view: "orders", label: "Orders" }, { view: "payments", label: "Payments" }, { view: "bookings", label: "Appointments" }],
     catalog: [{ view: "products", label: "Catalog" }, { view: "inventory", label: "Inventory" }],
     customers: [{ view: "customers", label: "Customer list" }, { view: "crm", label: "Segments & activity" }, { view: "loyalty", label: "Loyalty" }],
     growth: [{ view: "marketing", label: "Campaigns" }, { view: "retention", label: "Retention" }, { view: "analytics", label: "Analytics" }],
-    settings: [{ view: "billing", label: "Billing & plans" }, { view: "profile", label: "Business profile" }, { view: "online-store", label: "Online store" }],
+    settings: [{ view: "billing", label: "Billing & plans" }, { view: "profile", label: "Business profile" }, { view: "online-store", label: "Online store" }, { view: "availability", label: "Booking availability" }],
   };
   const defaultViews = { home: "overview", sales: "orders", catalog: "products", customers: "customers", growth: "marketing", settings: "billing" };
   const viewGroups = Object.fromEntries(Object.entries(navigationSections).flatMap(([group, items]) =>
@@ -51,7 +51,18 @@
     if (catalogButton) catalogButton.textContent = catalogLabels().primary;
     const sectionNav = $("section-nav");
     sectionNav.replaceChildren();
-    const items = navigationSections[group] || navigationSections.home;
+    const serviceBusiness = ["SERVICE", "CLINIC"].includes(state.business?.type);
+    const items = (navigationSections[group] || navigationSections.home).filter((item) => {
+      if (item.view === "inventory") return !serviceBusiness;
+      if (["bookings", "availability"].includes(item.view)) return serviceBusiness;
+      return true;
+    });
+    const homeButton = document.querySelector('#primary-nav [data-group="home"]');
+    const salesButton = document.querySelector('#primary-nav [data-group="sales"]');
+    const catalogButton = document.querySelector('#primary-nav [data-group="catalog"]');
+    if (homeButton) homeButton.textContent = serviceBusiness ? "Calendar" : "Home";
+    if (salesButton) salesButton.textContent = serviceBusiness ? "Appointments" : "Sales";
+    if (catalogButton) catalogButton.textContent = serviceBusiness ? "Services" : catalogLabels().primary;
     sectionNav.hidden = items.length <= 1;
     items.forEach((item) => {
       const label = item.view === "products" ? catalogLabels().plural : item.label;
@@ -63,6 +74,7 @@
     });
   }
   function setView(view) {
+    if (view === "inventory" && ["SERVICE", "CLINIC"].includes(state.business?.type)) view = "overview";
     state.view = view;
     const group = viewGroups[view] || "home";
     state.navGroup = group;
@@ -118,10 +130,117 @@
     message("Loading…");
     const id = encodeURIComponent(state.business.businessId);
     const base = `/api/v1/businesses/${id}`;
+
+    if (state.view === "overview" && ["SERVICE", "CLINIC"].includes(state.business.type)) {
+      const [profile, availability] = await Promise.all([
+        api(base + "/profile"), api(base + "/booking-availability"),
+      ]);
+      const today = new Date(Date.now() + 7 * 60 * 60 * 1000).toISOString().slice(0, 10);
+      const plusDays = (value, count) => {
+        const [year, month, day] = value.split("-").map(Number);
+        return new Date(Date.UTC(year, month - 1, day + count)).toISOString().slice(0, 10);
+      };
+      const mondayOf = (value) => {
+        const [year, month, day] = value.split("-").map(Number);
+        const date = new Date(Date.UTC(year, month - 1, day));
+        return plusDays(value, -((date.getUTCDay() + 6) % 7));
+      };
+      let selectedDate = today;
+      const panel = node("section", undefined, "panel booking-calendar-shell");
+      const header = node("div", undefined, "booking-calendar-header");
+      const title = node("div");
+      title.append(node("span", "SERVICE OPERATIONS", "muted"));
+      title.append(node("h2", "Booking calendar"));
+      title.append(node("p", profile.name + " · Review and manage customer appointments."));
+      const actions = node("div", undefined, "booking-actions");
+      const hoursButton = node("button", "Set availability", "secondary");
+      hoursButton.type = "button"; hoursButton.addEventListener("click", () => setView("availability"));
+      const publicPageButton = node("button", "Customer booking page", "secondary");
+      publicPageButton.type = "button";
+      publicPageButton.addEventListener("click", () => window.open(
+        window.location.origin + "/s/" + encodeURIComponent(profile.slug) + "#booking", "_blank", "noopener"));
+      actions.append(hoursButton, publicPageButton); header.append(title, actions); panel.append(header);
+      const stats = node("div", undefined, "home-kpis");
+      const totalStat = node("div", undefined, "stat");
+      const pendingStat = node("div", undefined, "stat");
+      const daysStat = node("div", undefined, "stat");
+      stats.append(totalStat, pendingStat, daysStat);
+      const weekStrip = node("div", undefined, "booking-day-strip");
+      const bookingList = node("div", undefined, "booking-list");
+      panel.append(weekStrip, bookingList);
+      root.append(stats, panel);
+
+      async function loadWeek() {
+        const weekStart = mondayOf(selectedDate);
+        const weekEnd = plusDays(weekStart, 7);
+        const from = new Date(weekStart + "T00:00:00+07:00").toISOString();
+        const to = new Date(weekEnd + "T00:00:00+07:00").toISOString();
+        const records = await api(base + "/bookings?from=" + encodeURIComponent(from) + "&to=" + encodeURIComponent(to) + "&limit=100");
+        totalStat.replaceChildren(node("b", records.length), node("span", "Appointments this week"));
+        pendingStat.replaceChildren(node("b", records.filter((record) => record.status === "REQUESTED").length), node("span", "Awaiting confirmation"));
+        daysStat.replaceChildren(node("b", availability.filter((day) => !day.isClosed).length), node("span", "Days accepting bookings"));
+        weekStrip.replaceChildren();
+        for (let offset = 0; offset < 7; offset += 1) {
+          const date = plusDays(weekStart, offset);
+          const dateBookings = records.filter((record) =>
+            new Date(new Date(record.startsAt).getTime() + 7 * 60 * 60 * 1000).toISOString().slice(0, 10) === date).length;
+          const button = node("button", undefined, "booking-day");
+          button.type = "button"; button.setAttribute("aria-pressed", String(date === selectedDate));
+          button.append(node("span", new Date(date + "T12:00:00Z").toLocaleDateString(undefined, { weekday: "short", timeZone: "UTC" })));
+          button.append(node("strong", date.slice(8)));
+          button.append(node("small", dateBookings + " bookings"));
+          button.addEventListener("click", () => { selectedDate = date; loadWeek().catch((error) => message(error.message, "error")); });
+          weekStrip.append(button);
+        }
+        const daily = records.filter((record) =>
+          new Date(new Date(record.startsAt).getTime() + 7 * 60 * 60 * 1000).toISOString().slice(0, 10) === selectedDate)
+          .sort((a, b) => new Date(a.startsAt) - new Date(b.startsAt));
+        bookingList.replaceChildren(node("h3", new Date(selectedDate + "T12:00:00Z").toLocaleDateString(undefined, {
+          weekday: "long", month: "long", day: "numeric", timeZone: "UTC",
+        })));
+        if (!daily.length) bookingList.append(node("p", "No appointments on this day. Share the customer booking page to receive requests."));
+        daily.forEach((booking) => {
+          const row = node("article", undefined, "booking-appointment");
+          const localStart = new Date(new Date(booking.startsAt).getTime() + 7 * 60 * 60 * 1000);
+          row.append(node("div", localStart.toISOString().slice(11,16), "booking-appointment-time"));
+          const info = node("div", undefined, "booking-appointment-info");
+          info.append(node("strong", booking.serviceName));
+          info.append(node("small", (booking.customer?.displayName || "Customer") + (booking.customer?.phone ? " · " + booking.customer.phone : "")));
+          info.append(node("span", booking.reference + " · " + booking.status.replaceAll("_", " "), "booking-status"));
+          if (booking.customerNote) info.append(node("small", "Note: " + booking.customerNote));
+          if (["REQUESTED", "CONFIRMED"].includes(booking.status)) {
+            const controls = node("div", undefined, "booking-actions");
+            if (booking.status === "REQUESTED") {
+              const confirm = node("button", "Confirm", "secondary"); confirm.type = "button";
+              confirm.addEventListener("click", async () => {
+                confirm.disabled = true;
+                try {
+                  await api(base + "/bookings/" + encodeURIComponent(booking.id) + "/status", { method: "PATCH", body: JSON.stringify({ status: "CONFIRMED" }) });
+                  await loadWeek(); message("Appointment confirmed.", "success");
+                } catch (error) { confirm.disabled = false; message(error.message, "error"); }
+              });
+              controls.append(confirm);
+            }
+            const cancel = node("button", "Cancel", "secondary"); cancel.type = "button";
+            cancel.addEventListener("click", async () => {
+              cancel.disabled = true;
+              try {
+                await api(base + "/bookings/" + encodeURIComponent(booking.id) + "/status", { method: "PATCH", body: JSON.stringify({ status: "CANCELED" }) });
+                await loadWeek(); message("Appointment canceled.", "success");
+              } catch (error) { cancel.disabled = false; message(error.message, "error"); }
+            });
+            controls.append(cancel); info.append(controls);
+          }
+          row.append(info); bookingList.append(row);
+        });
+      }
+      await loadWeek();
+      return;
+    }
     if (state.view === "overview") {
-      const [summary, profile, orders, payments, inventory] = await Promise.all([
+      const [summary, profile, orders, payments, inventory, intelligence] = await Promise.all([
         api(base + "/dashboard/summary"), api(base + "/profile"), api(base + "/orders"),
-        api(base + "/payments"), api(base + "/inventory"),
+        api(base + "/payments"), api(base + "/inventory"), api(base + "/dashboard/intelligence?days=30"),
       ]);
       const money = (value) => `${state.business.currency} ${Number(value || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
       const openOrders = orders.filter((order) => !["COMPLETED", "CANCELED"].includes(order.status));
@@ -147,6 +266,116 @@
         stats.append(card);
       });
       root.append(stats);
+
+      const reviewPanel = node("section", undefined, "panel smart-review-panel");
+      const reviewHeader = node("div", undefined, "smart-review-header");
+      const reviewTitle = node("div");
+      reviewTitle.append(node("span", "PERFORMANCE REVIEW", "muted"));
+      reviewTitle.append(node("h2", "Revenue & customer behaviour"));
+      reviewTitle.append(node("p", "Completed sales compared with the previous period. Currency totals remain separate."));
+      const reviewPeriod = node("select");
+      reviewPeriod.setAttribute("aria-label", "Business review period");
+      [[7, "Last 7 days"], [30, "Last 30 days"], [90, "Last 90 days"]].forEach(([value, label]) => {
+        const option = node("option", label); option.value = String(value); reviewPeriod.append(option);
+      });
+      reviewPeriod.value = "30";
+      reviewHeader.append(reviewTitle, reviewPeriod);
+      const reviewContent = node("div");
+      reviewPanel.append(reviewHeader, reviewContent);
+      const aiPanel = node("section", undefined, "panel smart-ai-panel");
+      const aiHeader = node("div", undefined, "smart-ai-heading");
+      aiHeader.append(node("span", "✦ SMART AI INTELLIGENCE", "smart-ai-label"));
+      aiHeader.append(node("h2", "Your next growth opportunities"));
+      aiHeader.append(node("p", "Recommendations are grounded in completed sales and observed buying patterns. They are experiments to test, not guaranteed results."));
+      const aiContent = node("div");
+      aiPanel.append(aiHeader, aiContent);
+      const reviewMoney = (currency, value) => currency + " " + Number(value || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+      const reviewPercent = (value) => Number(value || 0).toFixed(1) + "%";
+      function renderReview(data) {
+        reviewContent.replaceChildren();
+        const metrics = node("div", undefined, "review-kpis");
+        if (data.revenueByCurrency.length) data.revenueByCurrency.forEach((row) => {
+          const card = node("div", undefined, "stat review-stat");
+          card.append(node("b", reviewMoney(row.currency, row.revenue)));
+          card.append(node("span", "Revenue · " + data.periodDays + " days"));
+          card.append(node("small", row.revenueChangePercent === null ? "No previous-period baseline"
+            : (row.revenueChangePercent >= 0 ? "↑ " : "↓ ") + Math.abs(row.revenueChangePercent).toFixed(1) + "% vs previous period",
+            row.revenueChangePercent === null ? "muted" : row.revenueChangePercent >= 0 ? "review-positive" : "review-negative"));
+          metrics.append(card);
+        });
+        else {
+          const card = node("div", undefined, "stat review-stat");
+          card.append(node("b", "—"), node("span", "No completed revenue yet")); metrics.append(card);
+        }
+        [
+          [data.completedOrderCount, "Completed orders"],
+          [data.customers.purchasingCustomers, "Customers who bought"],
+          [reviewPercent(data.customers.repeatPurchaseRate), "Repeat purchase rate"],
+          [data.customers.firstTimeBuyers, "First-time buyers"],
+        ].forEach(([value, label]) => {
+          const card = node("div", undefined, "stat review-stat");
+          card.append(node("b", value), node("span", label)); metrics.append(card);
+        });
+        reviewContent.append(metrics);
+        const topPanel = node("section", undefined, "review-subpanel");
+        topPanel.append(node("h3", state.business.type === "RESTAURANT" ? "Top-selling menu items" : "Top-selling products"));
+        topPanel.append(node("p", "Ranked by units in completed orders. Change compares with the previous period."));
+        if (!data.topItems.length) topPanel.append(node("p", "No item-level sales yet. Record completed orders with item details to unlock trends."));
+        data.topItems.forEach((item, index) => {
+          const row = node("div", undefined, "review-item-row");
+          const heading = node("div", undefined, "review-item-heading");
+          const copy = node("div");
+          copy.append(node("strong", (index + 1) + ". " + item.name));
+          copy.append(node("small", (item.category ? item.category + " · " : "") + item.orders + " orders"));
+          heading.append(copy, node("b", item.unitsSold + " sold")); row.append(heading);
+          if (item.newlyPopular) row.append(node("small", "New sales signal · no sampled sales in previous period", "review-positive"));
+          else if (item.trendPercent !== null) row.append(node("small", (item.trendPercent >= 0 ? "+" : "") + item.trendPercent.toFixed(0) + "% units vs previous period", item.trendPercent >= 0 ? "review-positive" : "review-negative"));
+          topPanel.append(row);
+        });
+        reviewContent.append(topPanel);
+        const behaviour = node("section", undefined, "review-subpanel");
+        behaviour.append(node("h3", "Customer behaviour"));
+        behaviour.append(node("p", data.customers.repeatPurchasers + " repeat buyers and " + data.customers.firstTimeBuyers + " first-time buyers in this reporting period."));
+        reviewContent.append(behaviour);
+        aiContent.replaceChildren();
+        if (!data.recommendations.length) aiContent.append(node("p", "More completed orders are needed before Smart AI can make useful recommendations."));
+        data.recommendations.forEach((recommendation) => {
+          const card = node("article", undefined, "smart-ai-card");
+          card.append(node("strong", recommendation.title));
+          card.append(node("small", recommendation.reason));
+          card.append(node("p", recommendation.action));
+          const action = node("button", "Take action", "secondary"); action.type = "button";
+          action.addEventListener("click", () => setView(recommendation.view));
+          card.append(action); aiContent.append(card);
+        });
+        if (data.combos.length) {
+          const comboPanel = node("section", undefined, "review-subpanel");
+          comboPanel.append(node("h3", state.business.type === "RESTAURANT" ? "Combo opportunities" : "Frequently bought together"));
+          comboPanel.append(node("p", "Pairs observed together in at least two completed orders."));
+          data.combos.forEach((pair) => {
+            const card = node("article", undefined, "smart-ai-card");
+            card.append(node("strong", pair.items.join(" + ")));
+            card.append(node("small", "Together in " + pair.ordersTogether + " orders · " + pair.sampleOrderSharePercent.toFixed(1) + "% of analysed orders"));
+            comboPanel.append(card);
+          });
+          aiContent.append(comboPanel);
+        }
+        reviewContent.append(node("p",
+          "Analysis sample: " + data.sample.analysedCompletedOrders + " completed orders across both periods."
+          + (data.sample.limitReached ? " The 500-order limit was reached; trends and combos use the most recent sample." : ""),
+          "muted review-footnote"));
+      }
+      async function loadReview(days) {
+        reviewContent.replaceChildren(node("p", "Updating review…", "muted"));
+        aiContent.replaceChildren();
+        const data = days === intelligence.periodDays ? intelligence
+          : await api(base + "/dashboard/intelligence?days=" + encodeURIComponent(days));
+        renderReview(data);
+      }
+      reviewPeriod.addEventListener("change", () => loadReview(Number(reviewPeriod.value))
+        .catch((error) => message(error.message, "error")));
+      renderReview(intelligence);
+      root.append(reviewPanel, aiPanel);
 
       const actionsPanel = node("section", undefined, "panel");
       actionsPanel.append(node("h2", "Needs your attention"));
@@ -231,6 +460,65 @@
         });
       }
       root.append(recentPanel);
+
+    } else if (state.view === "bookings") {
+      const now = new Date(Date.now() + 7 * 60 * 60 * 1000);
+      const from = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()) - 7 * 60 * 60 * 1000).toISOString();
+      const to = new Date(Date.now() + 90 * 86400000).toISOString();
+      const records = await api(base + "/bookings?from=" + encodeURIComponent(from) + "&to=" + encodeURIComponent(to) + "&limit=100");
+      const panel = node("section", undefined, "panel");
+      panel.append(node("h2", "Upcoming appointments"));
+      panel.append(node("p", "Review customer requests and confirmed appointments."));
+      if (!records.length) panel.append(node("p", "No upcoming appointments yet. Share your booking page to receive requests."));
+      records.forEach((booking) => {
+        const row = node("div", undefined, "item");
+        row.append(node("strong", booking.serviceName + " · " + booking.reference));
+        row.append(node("small", new Date(booking.startsAt).toLocaleString() + " · " + (booking.customer?.displayName || "Customer") + " · " + booking.status));
+        if (booking.customer?.phone) row.append(node("small", booking.customer.phone));
+        if (["REQUESTED", "CONFIRMED"].includes(booking.status)) {
+          const actions = node("div", undefined, "booking-actions");
+          if (booking.status === "REQUESTED") {
+            const confirm = node("button", "Confirm", "secondary"); confirm.type = "button";
+            confirm.addEventListener("click", async () => {
+              await api(base + "/bookings/" + encodeURIComponent(booking.id) + "/status", { method: "PATCH", body: JSON.stringify({ status: "CONFIRMED" }) });
+              await renderView(); message("Appointment confirmed.", "success");
+            });
+            actions.append(confirm);
+          }
+          const cancel = node("button", "Cancel", "secondary"); cancel.type = "button";
+          cancel.addEventListener("click", async () => {
+            await api(base + "/bookings/" + encodeURIComponent(booking.id) + "/status", { method: "PATCH", body: JSON.stringify({ status: "CANCELED" }) });
+            await renderView(); message("Appointment canceled.", "success");
+          });
+          actions.append(cancel); row.append(actions);
+        }
+        panel.append(row);
+      });
+      root.append(panel);
+    } else if (state.view === "availability") {
+      const days = await api(base + "/booking-availability");
+      const panel = node("form", undefined, "panel");
+      panel.dataset.create = "booking-availability";
+      panel.append(node("h2", "Booking availability"));
+      panel.append(node("p", "Set the weekly hours when customers can request appointments. Slots start every 15 minutes and respect service duration and existing appointments. One continuous opening window per day is supported in this release."));
+      const weekdays = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+      days.forEach((day) => {
+        const row = node("div", undefined, "booking-schedule-row");
+        row.append(node("strong", weekdays[day.weekday]));
+        const open = node("input"); open.type = "time"; open.name = "open-" + day.weekday; open.value = day.openTime;
+        open.setAttribute("aria-label", weekdays[day.weekday] + " opening time");
+        const close = node("input"); close.type = "time"; close.name = "close-" + day.weekday; close.value = day.closeTime;
+        close.setAttribute("aria-label", weekdays[day.weekday] + " closing time");
+        const closedLabel = node("label", "Closed", "closed-label");
+        const closed = node("input"); closed.type = "checkbox"; closed.name = "closed-" + day.weekday; closed.checked = day.isClosed;
+        closedLabel.append(closed); row.append(open, close, closedLabel); panel.append(row);
+      });
+      const submit = node("button", "Save weekly hours", "primary"); submit.type = "submit";
+      if (!["OWNER", "ADMIN"].includes(state.business.role)) {
+        panel.append(node("p", "Only business owners and admins can change availability."));
+        submit.disabled = true;
+      }
+      panel.append(submit); root.append(panel);
     } else if (state.view === "analytics") {
       const controls = node("section", undefined, "panel analytics-controls");
       const title = node("h2", "Revenue & retention analytics");
@@ -373,8 +661,8 @@
       form.append(node("h2", editingRecord ? "Edit " + labels.singular : labels.add));
 
       const fields = [
-        ["name", state.business.type === "RESTAURANT" ? "Menu item name" : state.business.type === "CLINIC" ? "Service name" : "Name", "text", true],
-        ["price", state.business.type === "CLINIC" ? "Price / starting price" : "Price", "number", true],
+        ["name", state.business.type === "RESTAURANT" ? "Menu item name" : ["CLINIC", "SERVICE"].includes(state.business.type) ? "Service name" : "Name", "text", true],
+        ["price", ["CLINIC", "SERVICE"].includes(state.business.type) ? "Price / starting price" : "Price", "number", true],
         ["sku", "SKU / reference (optional)", "text", false],
         ["description", "Description (optional)", "text", false],
       ];
@@ -401,6 +689,14 @@
         categorySelect.append(option);
       });
       form.append(categoryLabel, categorySelect);
+      if (["CLINIC", "SERVICE"].includes(state.business.type)) {
+        const durationLabel = node("label", "Appointment duration (minutes)");
+        durationLabel.htmlFor = "product-duration";
+        const duration = node("input"); duration.id = "product-duration"; duration.name = "durationMinutes";
+        duration.type = "number"; duration.min = "5"; duration.max = "480"; duration.step = "5";
+        duration.required = true; duration.value = String(editingRecord?.durationMinutes || 30);
+        form.append(durationLabel, duration);
+      }
 
       const photoSection = node("section", undefined, "product-photo-section");
       photoSection.append(node("strong", "Product photo"));
@@ -460,12 +756,14 @@
         const option=node("option",label); option.value=value; option.selected = (editingRecord?.status || "DRAFT") === value; status.append(option);
       });
       form.append(statusLabel,status);
-      const trackLabel = node("label", state.business.type === "RESTAURANT" ? "Track stock for this menu item" : state.business.type === "CLINIC" ? "Track stock for this service" : "Track inventory for this product");
-      trackLabel.htmlFor = "product-track-inventory";
-      const trackInventory = node("input"); trackInventory.id = "product-track-inventory";
-      trackInventory.name = "trackInventory"; trackInventory.type = "checkbox";
-      trackInventory.checked = Boolean(editingRecord?.trackInventory);
-      form.append(trackLabel, trackInventory);
+      if (!["CLINIC", "SERVICE"].includes(state.business.type)) {
+        const trackLabel = node("label", state.business.type === "RESTAURANT" ? "Track stock for this menu item" : "Track inventory for this product");
+        trackLabel.htmlFor = "product-track-inventory";
+        const trackInventory = node("input"); trackInventory.id = "product-track-inventory";
+        trackInventory.name = "trackInventory"; trackInventory.type = "checkbox";
+        trackInventory.checked = Boolean(editingRecord?.trackInventory);
+        form.append(trackLabel, trackInventory);
+      }
       const actions = node("div", undefined, "product-editor-actions");
       const submit = node("button", editingRecord ? "Save changes" : "Save " + labels.singular, "primary");
       submit.type = "submit";
@@ -1836,6 +2134,14 @@
         path = `inventory/${productId}/threshold`;
         const thresholdValue = String(values.get("lowStockAt") || "").trim();
         payload = { lowStockAt: thresholdValue === "" ? null : Number(thresholdValue) };
+      } else if (form.dataset.create === "booking-availability") {
+        path = "booking-availability";
+        payload = { days: Array.from({ length: 7 }, (_, weekday) => ({
+          weekday,
+          openTime: String(values.get("open-" + weekday) || "09:00"),
+          closeTime: String(values.get("close-" + weekday) || "17:00"),
+          isClosed: values.get("closed-" + weekday) === "on",
+        })) };
       } else if (form.dataset.create === "profile") {
         path = "profile";
         for (const key of ["phone","email","address"]) if (!(key in payload)) payload[key] = null;
@@ -1883,7 +2189,7 @@
         payload.amount = Number(payload.amount);
       } else path = "inventory/adjustments";
       if (form.dataset.create === "inventory") payload.quantityChange = Number(payload.quantityChange);
-      const method = form.dataset.create === "retention-automation" ? "PUT"
+      const method = ["retention-automation", "booking-availability"].includes(form.dataset.create) ? "PUT"
         : form.dataset.create === "product" && form.dataset.productId ? "PATCH"
         : ["profile", "inventory-threshold"].includes(form.dataset.create) ? "PATCH" : "POST";
       await api(`/api/v1/businesses/${id}/${path}`, { method, body: JSON.stringify(payload) });
@@ -1893,6 +2199,7 @@
         order: "Order created.", inventory: "Stock adjustment saved.", "inventory-threshold": "Low-stock alert saved.",
         payment: "Payment recorded as pending.", "marketing-campaign": "Campaign draft saved.",
         "retention-automation": "Retention automation settings saved.",
+        "booking-availability": "Weekly booking availability updated.",
         "loyalty-transaction": "Loyalty points transaction recorded.",
       };
       message(labels[form.dataset.create], "success");
@@ -1925,7 +2232,8 @@
   $("back-picker").addEventListener("click", () => state.business ? show("dashboard") : show("workspace-picker"));
   $("switch-workspace").addEventListener("click", loadBusinesses);
   document.querySelectorAll("#primary-nav [data-group]").forEach((button) => button.addEventListener("click", () =>
-    setView(defaultViews[button.dataset.group] || "overview")));
+    setView(button.dataset.group === "sales" && ["SERVICE", "CLINIC"].includes(state.business?.type)
+      ? "bookings" : defaultViews[button.dataset.group] || "overview")));
   $("settings-nav").addEventListener("click", () => setView("billing"));
 
   if (!state.initData) {

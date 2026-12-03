@@ -73,12 +73,21 @@ test("serves Mini App client which sends Telegram initData in authorization head
   assert.ok(response.body.includes("Authorization: `tma ${state.initData}`"));
   assert.ok(response.body.includes("navigationSections"));
   assert.ok(response.body.includes("Needs your attention"));
+  assert.ok(response.body.includes("Revenue & customer behaviour"));
+  assert.ok(response.body.includes("SMART AI INTELLIGENCE"));
+  assert.ok(response.body.includes("dashboard/intelligence"));
+  assert.ok(response.body.includes("Booking calendar"));
+  assert.ok(response.body.includes("booking-availability"));
   assert.ok(response.body.includes("Payments to review"));
   assert.ok(response.body.includes("Getting started"));
   assert.ok(response.body.includes("Recent orders"));
   assert.ok(response.body.includes("cumulative completed-order sales"));
   assert.ok(response.body.includes("/api/v1/onboarding"));
   assert.ok(response.body.includes("Add menu item"));
+  assert.ok(response.body.includes("Service business"));
+  assert.ok(response.body.includes("Appointment duration (minutes)"));
+  assert.ok(response.body.includes("Customer booking page"));
+  assert.ok(response.body.includes("Request appointment"));
   assert.ok(response.body.includes("categorySelect.name = \"categoryId\""));
   assert.ok(response.body.includes("Add a customer"));
   assert.ok(response.body.includes("/crm/summary"));
@@ -347,7 +356,8 @@ test("clinic storefront presents a service catalog and contact-to-book action wi
   assert.ok(response.body.includes("Browse services"));
   assert.ok(response.body.includes("Call to book"));
   assert.ok(response.body.includes("Consultations"));
-  assert.ok(!response.body.includes("Book appointment"));
+  assert.ok(response.body.includes("Book appointment"));
+  assert.ok(response.body.includes("Find available times"));
   await app.close();
 });
 

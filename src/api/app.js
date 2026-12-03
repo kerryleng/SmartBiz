@@ -13,6 +13,82 @@ const CRM_RECENCY_DAYS = 30;
 
 const IMAGE_UPLOAD_MAX_BYTES = 8 * 1024 * 1024;
 const IMAGE_CONTENT_TYPES = ["image/jpeg", "image/png", "image/webp"];
+const bookingDateSchema = z.string().regex(/^\\d{4}-\\d{2}-\\d{2}$/);
+const bookingTimeSchema = z.string().regex(/^(?:[01]\\d|2[0-3]):[0-5]\\d$/);
+const defaultWeeklyAvailability = Object.freeze([
+  { weekday: 0, openTime: "09:00", closeTime: "17:00", isClosed: true },
+  { weekday: 1, openTime: "09:00", closeTime: "17:00", isClosed: false },
+  { weekday: 2, openTime: "09:00", closeTime: "17:00", isClosed: false },
+  { weekday: 3, openTime: "09:00", closeTime: "17:00", isClosed: false },
+  { weekday: 4, openTime: "09:00", closeTime: "17:00", isClosed: false },
+  { weekday: 5, openTime: "09:00", closeTime: "17:00", isClosed: false },
+  { weekday: 6, openTime: "09:00", closeTime: "13:00", isClosed: false },
+]);
+function bookingDateParts(value) {
+  if (!bookingDateSchema.safeParse(value).success) return null;
+  const [year, month, day] = value.split("-").map(Number);
+  const date = new Date(Date.UTC(year, month - 1, day));
+  if (date.getUTCFullYear() !== year || date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day) return null;
+  return { year, month, day, weekday: date.getUTCDay() };
+}
+function localBookingTimeToUtc(date, time, timeZone = "Asia/Phnom_Penh") {
+  const p = bookingDateParts(date);
+  if (!p || !bookingTimeSchema.safeParse(time).success) throw new Error("invalid_booking_datetime");
+  const [hour, minute] = time.split(":").map(Number);
+  const target = Date.UTC(p.year, p.month - 1, p.day, hour, minute);
+  let guess = target;
+  const formatter = new Intl.DateTimeFormat("en-GB", {
+    timeZone, year: "numeric", month: "2-digit", day: "2-digit",
+    hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+  });
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const parts = Object.fromEntries(formatter.formatToParts(new Date(guess))
+      .filter((part) => part.type !== "literal").map((part) => [part.type, Number(part.value)]));
+    guess += target - Date.UTC(parts.year, parts.month - 1, parts.day, parts.hour, parts.minute);
+  }
+  return new Date(guess);
+}
+function nextBookingDate(value) {
+  const p = bookingDateParts(value);
+  if (!p) throw new Error("invalid_booking_date");
+  return new Date(Date.UTC(p.year, p.month - 1, p.day + 1)).toISOString().slice(0, 10);
+}
+async function slotsForService({ prisma, businessId, date, timeZone, durationMinutes }) {
+  const parts = bookingDateParts(date);
+  if (!parts) return [];
+  const saved = await prisma.businessAvailability.findFirst({ where: { businessId, weekday: parts.weekday } });
+  const hours = saved || defaultWeeklyAvailability[parts.weekday];
+  if (!hours || hours.isClosed) return [];
+  const [openHour, openMinute] = hours.openTime.split(":").map(Number);
+  const [closeHour, closeMinute] = hours.closeTime.split(":").map(Number);
+  const opening = openHour * 60 + openMinute;
+  const closing = closeHour * 60 + closeMinute;
+  if (closing <= opening || durationMinutes < 5 || durationMinutes > 480) return [];
+  const dayStart = localBookingTimeToUtc(date, "00:00", timeZone);
+  const dayEnd = localBookingTimeToUtc(nextBookingDate(date), "00:00", timeZone);
+  const existing = await prisma.booking.findMany({
+    where: {
+      businessId, status: { not: "CANCELED" }, startsAt: { lt: dayEnd },
+      OR: [{ endsAt: { gt: dayStart } }, { endsAt: null }],
+    },
+    select: { startsAt: true, endsAt: true }, take: 500,
+  });
+  const slots = [];
+  for (let minute = opening; minute + durationMinutes <= closing; minute += 15) {
+    const label = String(Math.floor(minute / 60)).padStart(2, "0") + ":" + String(minute % 60).padStart(2, "0");
+    const startsAt = localBookingTimeToUtc(date, label, timeZone);
+    const endsAt = new Date(startsAt.getTime() + durationMinutes * 60000);
+    if (startsAt.getTime() <= Date.now()) continue;
+    const isBusy = existing.some((booking) => {
+      const existingStart = new Date(booking.startsAt).getTime();
+      const existingEnd = booking.endsAt ? new Date(booking.endsAt).getTime() : existingStart + 30 * 60000;
+      return startsAt.getTime() < existingEnd && endsAt.getTime() > existingStart;
+    });
+    if (!isBusy) slots.push(label);
+  }
+  return slots;
+}
+
 const crmSegments = ["ALL", "NEW", "REPEAT", "AT_RISK", "NO_PURCHASE"];
 
 function crmSegment(completedOrderCount, lastPurchaseAt, now = Date.now()) {
@@ -493,7 +569,7 @@ export function createApiServer({
           where: { status: "ACTIVE" },
           orderBy: [{ category: { sortOrder: "asc" } }, { createdAt: "desc" }],
           select: {
-            name: true, description: true, price: true, imageUrl: true,
+            id: true, name: true, description: true, price: true, imageUrl: true, durationMinutes: true,
             category: { select: { id: true, name: true, sortOrder: true } },
           },
         },
@@ -526,15 +602,18 @@ export function createApiServer({
         emptyText: "Please contact the seller for current products and availability.",
       },
       CLINIC: {
-        eyebrow: "CARE & WELLNESS",
-        title: "Our Services",
-        intro: "Explore our services and contact our team to arrange an appointment.",
-        catalogLabel: "Services",
-        categoryLabel: "Browse services",
-        contactLabel: "Call to book",
-        cardMode: "service",
-        emptyTitle: "Our services are being updated",
-        emptyText: "Please contact our team to discuss your needs and appointment.",
+        eyebrow: "CARE & WELLNESS", title: "Our Services",
+        intro: "Choose a service and request an appointment at a convenient time.",
+        catalogLabel: "Services", categoryLabel: "Browse services", contactLabel: "Call to book",
+        cardMode: "service", emptyTitle: "Our services are being updated",
+        emptyText: "Please contact our team to discuss your appointment.",
+      },
+      SERVICE: {
+        eyebrow: "BOOK A SERVICE", title: "Our Services",
+        intro: "Choose a service and a time that works for you.",
+        catalogLabel: "Services", categoryLabel: "Browse services", contactLabel: "Contact us",
+        cardMode: "service", emptyTitle: "Our services are being updated",
+        emptyText: "Please contact us for current services and availability.",
       },
       OTHER: {
         eyebrow: "BUSINESS CATALOG",
@@ -623,6 +702,46 @@ export function createApiServer({
       : '<div class="empty-state"><div class="empty-icon">✦</div><h3>' + escapeHtml(presentation.emptyTitle) + '</h3><p>' +
         escapeHtml(presentation.emptyText) + '</p>' + (phoneLink ? '<div class="empty-action">' + phoneLink + '</div>' : '') + '</div>';
 
+    const supportsBooking = ["SERVICE", "CLINIC"].includes(type);
+    const serviceOptions = (business.products || []).map((product) =>
+      '<option value="' + escapeHtml(product.id) + '">' + escapeHtml(product.name) + ' · ' +
+      (product.durationMinutes || 30) + ' min</option>'
+    ).join("");
+    const bookingSection = supportsBooking
+      ? '<section class="booking-panel" id="booking"><div class="booking-inner"><span class="catalog-kicker">APPOINTMENT REQUEST</span><h2>Book an appointment</h2>' +
+        '<p>Select a service, date and available time. Your request will be sent to the business for confirmation.</p>' +
+        (serviceOptions
+          ? '<form id="store-booking-form"><label for="booking-service">Service</label><select id="booking-service" required><option value="">Choose a service</option>' + serviceOptions + '</select>' +
+            '<label for="booking-date">Date</label><input id="booking-date" type="date" required>' +
+            '<button id="booking-find" class="button button-primary" type="button">Find available times</button>' +
+            '<label for="booking-time">Available time</label><select id="booking-time" required disabled><option value="">Choose a date first</option></select>' +
+            '<label for="booking-name">Your name</label><input id="booking-name" type="text" maxlength="160" required>' +
+            '<label for="booking-phone">Phone number</label><input id="booking-phone" type="tel" maxlength="24" required placeholder="+855...">' +
+            '<label for="booking-note">Note (optional)</label><textarea id="booking-note" rows="3" maxlength="1000"></textarea>' +
+            '<button id="booking-submit" class="button button-primary" type="submit" disabled>Request appointment</button><p id="booking-result" role="status" aria-live="polite"></p></form>'
+          : '<p class="booking-empty">Online booking will be available once the business adds active services.</p>') +
+        '</div></section>'
+      : "";
+    const bookingScript = supportsBooking && serviceOptions
+      ? '<script>(()=>{const form=document.getElementById("store-booking-form");if(!form)return;' +
+        'const service=document.getElementById("booking-service"),date=document.getElementById("booking-date"),time=document.getElementById("booking-time"),find=document.getElementById("booking-find"),submit=document.getElementById("booking-submit"),result=document.getElementById("booking-result");' +
+        'const base="/api/v1/public/stores/' + encodeURIComponent(slug) + '";' +
+        'const today=new Date(Date.now()-new Date().getTimezoneOffset()*60000).toISOString().slice(0,10);date.min=today;date.value=today;' +
+        'async function loadSlots(){time.disabled=true;submit.disabled=true;time.replaceChildren(new Option("Checking…",""));result.textContent="";' +
+        'if(!service.value||!date.value){result.textContent="Choose a service and date.";return;}' +
+        'try{const r=await fetch(base+"/availability?serviceId="+encodeURIComponent(service.value)+"&date="+encodeURIComponent(date.value));const d=await r.json();if(!r.ok)throw new Error(d.error||"Availability unavailable");' +
+        'time.replaceChildren(new Option(d.slots.length?"Choose a time":"No available times",""));d.slots.forEach(v=>time.add(new Option(v,v)));time.disabled=!d.slots.length;result.textContent=d.slots.length?d.slots.length+" available times.":"Choose another date.";}' +
+        'catch(e){time.replaceChildren(new Option("Availability unavailable",""));result.textContent=e.message;}}' +
+        'find.addEventListener("click",loadSlots);service.addEventListener("change",loadSlots);date.addEventListener("change",loadSlots);time.addEventListener("change",()=>submit.disabled=!time.value);' +
+        'form.addEventListener("submit",async e=>{e.preventDefault();submit.disabled=true;result.textContent="Submitting request…";' +
+        'try{const r=await fetch(base+"/bookings",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({serviceId:service.value,date:date.value,time:time.value,customerName:document.getElementById("booking-name").value.trim(),customerPhone:document.getElementById("booking-phone").value.trim(),customerNote:document.getElementById("booking-note").value.trim()})});' +
+        'const d=await r.json();if(!r.ok)throw new Error(d.error==="booking_slot_unavailable"?"This time was just taken. Please choose another.":d.error||"Could not submit request.");' +
+        'result.textContent="Request received · "+d.booking.reference+". The business will confirm your appointment.";form.reset();date.value=today;time.replaceChildren(new Option("Choose a date first",""));time.disabled=true;' +
+        '}catch(e){result.textContent=e.message;submit.disabled=false;}});})();</script>'
+      : "";
+    const bookingCta = supportsBooking ? '<a class="button button-outline" href="#booking">Book appointment</a>' : "";
+
+
     const firstLetter = escapeHtml(String(business.name || "S").trim().slice(0, 1).toUpperCase() || "S");
     let storeLogoUrl = null;
     try {
@@ -645,7 +764,7 @@ export function createApiServer({
       '*{box-sizing:border-box}html{scroll-behavior:smooth;scroll-padding-top:88px}body{margin:0;background:#f5f6f8;color:#182435;font:15px/1.55 Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;-webkit-font-smoothing:antialiased}' +
       'a{color:inherit}.page-shell{width:min(100% - 32px,1080px);margin:0 auto;padding:18px 0 42px}.topbar{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:5px 0 16px}.wordmark{font-size:12px;font-weight:900;letter-spacing:.16em;color:#536276}.topbar-tag{font-size:11px;color:#8390a0}' +
       '.store-hero{position:relative;overflow:hidden;border-radius:25px;padding:clamp(24px,5vw,48px);background:radial-gradient(circle at 85% 18%,#516d8b 0,transparent 36%),linear-gradient(125deg,#14243b,#263e59 62%,#405a74);color:#fff;box-shadow:0 20px 50px rgba(25,42,64,.13)}.store-hero:after{content:"";position:absolute;width:270px;height:270px;border:1px solid rgba(255,255,255,.12);border-radius:50%;right:-88px;bottom:-164px;box-shadow:0 0 0 28px rgba(255,255,255,.025),0 0 0 56px rgba(255,255,255,.018)}.hero-inner{position:relative;z-index:1;max-width:720px}.eyebrow{font-size:10px;letter-spacing:.19em;font-weight:850;color:#c7d5e4}.identity-row{display:flex;align-items:center;gap:15px;margin:18px 0}.store-avatar{width:58px;height:58px;flex:0 0 58px;border-radius:17px;display:grid;place-items:center;background:rgba(255,255,255,.13);border:1px solid rgba(255,255,255,.2);font-size:25px;font-weight:800}.identity-copy{min-width:0}.store-avatar img{display:block;width:100%;height:100%;object-fit:contain;border-radius:inherit;background:#fff;padding:5px}.identity-copy h1{font-size:clamp(27px,5vw,40px);line-height:1.07;letter-spacing:-.035em;margin:0;overflow-wrap:anywhere}.business-type{display:inline-block;margin-top:7px;color:#d7e2ec;font-size:11px;letter-spacing:.08em;text-transform:uppercase}.hero-intro{max-width:590px;margin:13px 0 0;color:#e0e8ef;font-size:15px;line-height:1.65}.store-details{display:flex;flex-wrap:wrap;gap:8px 19px;margin-top:17px}.detail-item{display:inline-flex;align-items:center;gap:7px;color:#d7e2ec;font-size:12px}.detail-icon{font-size:16px}.hero-actions{display:flex;flex-wrap:wrap;gap:9px;margin-top:23px}.button{display:inline-flex;align-items:center;justify-content:center;min-height:43px;padding:10px 16px;border-radius:11px;text-decoration:none;font-size:13px;font-weight:800;transition:transform .15s ease,background .15s ease}.button:hover{transform:translateY(-1px)}.button-primary{background:#fff;color:#172b43}.button-outline{border:1px solid rgba(255,255,255,.45);color:#fff;background:rgba(255,255,255,.07)}' +
-      '.catalog-shell{margin-top:24px}.catalog-header{display:flex;align-items:end;justify-content:space-between;gap:12px;padding:8px 2px 14px}.catalog-header h2{margin:3px 0 0;font-size:clamp(22px,4vw,29px);letter-spacing:-.025em}.catalog-kicker,.section-kicker{font-size:10px;text-transform:uppercase;letter-spacing:.15em;font-weight:850;color:#7c8998}.catalog-subtitle{color:#778495;font-size:12px;margin:6px 0 0}.category-nav{position:sticky;top:0;z-index:5;display:flex;align-items:center;gap:8px;overflow-x:auto;padding:11px 2px 13px;margin:0 0 8px;background:rgba(245,246,248,.95);backdrop-filter:blur(12px);scrollbar-width:none}.category-nav::-webkit-scrollbar{display:none}.category-nav-label{flex:0 0 auto;margin-right:3px;color:#8390a0;font-size:10px;text-transform:uppercase;letter-spacing:.1em;font-weight:800}.category-nav a{flex:0 0 auto;display:inline-flex;align-items:center;padding:8px 13px;border:1px solid #e1e6ec;border-radius:999px;background:#fff;color:#42546a;text-decoration:none;font-size:12px;font-weight:700}.category-nav a:hover{border-color:#9aabba;color:#182e46}' +
+      '.booking-panel{margin-top:22px;padding:24px;border:1px solid #e1e6ec;border-radius:18px;background:#fff}.booking-inner{max-width:620px;margin:auto}.booking-panel h2{margin:5px 0;font-size:24px}.booking-panel p{color:#778495;font-size:13px}.booking-panel form{display:grid;gap:8px}.booking-panel label{font-size:12px;font-weight:750;color:#334155;margin-top:7px}.booking-panel input,.booking-panel select,.booking-panel textarea{width:100%;padding:12px;border:1px solid #d9e0e7;border-radius:10px;background:#fff;color:#182435;font:inherit}.booking-panel .button{width:100%;border:0;cursor:pointer}.booking-panel .button:disabled{opacity:.5;cursor:not-allowed}#booking-result{min-height:20px;color:#536276}.booking-empty{padding:14px;border:1px dashed #d9e0e7;border-radius:12px}.catalog-shell{margin-top:24px}.catalog-header{display:flex;align-items:end;justify-content:space-between;gap:12px;padding:8px 2px 14px}.catalog-header h2{margin:3px 0 0;font-size:clamp(22px,4vw,29px);letter-spacing:-.025em}.catalog-kicker,.section-kicker{font-size:10px;text-transform:uppercase;letter-spacing:.15em;font-weight:850;color:#7c8998}.catalog-subtitle{color:#778495;font-size:12px;margin:6px 0 0}.category-nav{position:sticky;top:0;z-index:5;display:flex;align-items:center;gap:8px;overflow-x:auto;padding:11px 2px 13px;margin:0 0 8px;background:rgba(245,246,248,.95);backdrop-filter:blur(12px);scrollbar-width:none}.category-nav::-webkit-scrollbar{display:none}.category-nav-label{flex:0 0 auto;margin-right:3px;color:#8390a0;font-size:10px;text-transform:uppercase;letter-spacing:.1em;font-weight:800}.category-nav a{flex:0 0 auto;display:inline-flex;align-items:center;padding:8px 13px;border:1px solid #e1e6ec;border-radius:999px;background:#fff;color:#42546a;text-decoration:none;font-size:12px;font-weight:700}.category-nav a:hover{border-color:#9aabba;color:#182e46}' +
       '.category-section{scroll-margin-top:76px;margin:8px 0 28px}.section-heading{display:flex;align-items:end;justify-content:space-between;gap:10px;margin:0 1px 12px}.section-heading h3{font-size:19px;letter-spacing:-.02em;margin:3px 0 0}.item-count{font-size:11px;color:#8793a1}.catalog-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:15px}.catalog-card{overflow:hidden;border:1px solid #e6eaf0;border-radius:16px;background:#fff;box-shadow:0 5px 18px rgba(28,44,64,.035);min-width:0}.catalog-photo{overflow:hidden;background:#edf1f4;aspect-ratio:4/3}.catalog-photo img{display:block;width:100%;height:100%;object-fit:cover;transition:transform .25s ease}.catalog-card:hover .catalog-photo img{transform:scale(1.035)}.photo-placeholder{display:grid;place-items:center;width:100%;height:100%;background:linear-gradient(140deg,#e6ebef,#f4f6f8);color:#8694a3}.photo-placeholder span{display:grid;place-items:center;width:43px;height:43px;border:1px solid #cad3dc;border-radius:14px;font-size:18px;font-weight:800}.catalog-copy{padding:14px 15px 16px}.catalog-copy h4{margin:0;color:#1b2b3d;font-size:15px;line-height:1.35;overflow-wrap:anywhere}.item-description{margin:7px 0 0;color:#778495;font-size:12px;line-height:1.55;overflow-wrap:anywhere}.item-price{display:block;margin-top:12px;color:#172e49;font-size:15px;font-weight:850;font-variant-numeric:tabular-nums}' +
       '.menu-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.menu-card{display:flex;align-items:stretch;min-height:122px}.menu-card .catalog-photo{order:2;flex:0 0 116px;aspect-ratio:auto;min-height:122px}.menu-card .catalog-copy{flex:1;padding:14px;display:flex;flex-direction:column;align-items:flex-start}.menu-card .item-price{margin-top:auto;padding-top:10px}.service-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.service-card{display:flex;align-items:stretch}.service-card .catalog-photo{flex:0 0 104px;aspect-ratio:auto;min-height:112px}.service-card .catalog-copy{flex:1}.empty-state{padding:42px 22px;text-align:center;border:1px dashed #d7dfe7;border-radius:19px;background:#fff}.empty-icon{display:grid;place-items:center;width:46px;height:46px;margin:0 auto 12px;border-radius:15px;background:#edf2f6;color:#5d7188;font-size:22px}.empty-state h3{margin:0;font-size:17px}.empty-state p{max-width:430px;margin:8px auto 0;color:#778495;font-size:13px}.empty-action{margin-top:15px}.store-footer{margin-top:30px;padding:20px 4px;border-top:1px solid #e1e6ec;display:flex;justify-content:space-between;align-items:center;gap:12px;color:#8a96a3;font-size:11px}.store-footer strong{color:#586779;font-size:12px}' +
       '@media(max-width:760px){.catalog-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.menu-grid{grid-template-columns:1fr}.service-grid{grid-template-columns:1fr}}@media(max-width:480px){.page-shell{width:min(100% - 22px,1080px);padding-top:10px}.store-hero{border-radius:20px;padding:24px 19px}.store-avatar{width:49px;height:49px;flex-basis:49px;border-radius:14px}.hero-intro{font-size:13px}.hero-actions .button{flex:1}.catalog-grid{gap:10px}.product-card .catalog-copy{padding:11px}.product-card .catalog-copy h4{font-size:13px}.store-footer{align-items:flex-start;flex-direction:column}}@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}.button,.catalog-photo img{transition:none}}' +
@@ -653,11 +772,12 @@ export function createApiServer({
       '<header class="store-hero"><div class="hero-inner"><div class="eyebrow">' + escapeHtml(presentation.eyebrow) + '</div>' +
       '<div class="identity-row"><div class="store-avatar" aria-hidden="true">' + storeAvatarContent + '</div><div class="identity-copy"><h1>' + businessName +
       '</h1><span class="business-type">' + typeLabel + '</span></div></div><p class="hero-intro">' + escapeHtml(presentation.intro) + '</p>' +
-      '<div class="store-details">' + address + '</div><div class="hero-actions">' + phoneLink + joinLink + '</div></div></header>' +
+      '<div class="store-details">' + address + '</div><div class="hero-actions">' + phoneLink + bookingCta + joinLink + '</div></div></header>' +
+      bookingSection +
       '<section class="catalog-shell" id="catalog"><div class="catalog-header"><div><span class="catalog-kicker">' + escapeHtml(presentation.eyebrow) +
       '</span><h2>' + escapeHtml(presentation.title) + '</h2><p class="catalog-subtitle">' + escapeHtml(presentation.intro) + '</p></div></div>' +
       categoryNav + catalogContent + '</section><footer class="store-footer"><strong>' + businessName +
-      '</strong><span>Store information provided by the business · Powered by SmartBiz</span></footer></main></body></html>';
+      '</strong><span>Store information provided by the business · Powered by SmartBiz</span></footer></main>' + bookingScript + '</body></html>';
 
     return headers.code(200).type("text/html; charset=utf-8").send(html);
   });
@@ -758,7 +878,7 @@ export function createApiServer({
 
     const bodySchema = z.object({
       name: nameSchema,
-      type: z.enum(["RESTAURANT", "ONLINE_SELLER", "CLINIC", "OTHER"]),
+      type: z.enum(["RESTAURANT", "ONLINE_SELLER", "CLINIC", "SERVICE", "OTHER"]),
       phone: z.string().trim().max(40).optional(),
       address: z.string().trim().max(300).optional(),
       currency: z.enum(["USD", "KHR"]).default("USD"),
@@ -796,6 +916,11 @@ export function createApiServer({
           createdByUserId: user.id,
         },
       });
+      if (["SERVICE", "CLINIC"].includes(body.type)) {
+        await tx.businessAvailability.createMany({
+          data: defaultWeeklyAvailability.map((day) => ({ ...day, businessId: business.id })),
+        });
+      }
       await tx.businessMember.create({
         data: { businessId: business.id, userId: user.id, role: "OWNER" },
       });
@@ -1259,6 +1384,157 @@ export function createApiServer({
     return updated;
   });
 
+
+  app.get("/api/v1/businesses/:businessId/dashboard/intelligence", tenantRoute(roles.read, async ({ context, request, reply }) => {
+    const query = parse(z.object({
+      days: z.coerce.number().int().refine((value) => [7, 30, 90].includes(value)).default(30),
+    }).strict(), request.query);
+    if (!query) return sendError(reply, 400, "invalid_query");
+    const now = new Date();
+    const start = new Date(now.getTime() - query.days * 86400000);
+    const previousStart = new Date(start.getTime() - query.days * 86400000);
+    const businessId = context.businessId;
+    const completed = { businessId, status: "COMPLETED" };
+    const [currentRevenue, previousRevenue, customersInPeriod, firstPurchaseGroups, sampledOrders] = await Promise.all([
+      prisma.order.groupBy({ by: ["currency"], where: { ...completed, createdAt: { gte: start, lte: now } }, _sum: { total: true }, _count: { _all: true } }),
+      prisma.order.groupBy({ by: ["currency"], where: { ...completed, createdAt: { gte: previousStart, lt: start } }, _sum: { total: true }, _count: { _all: true } }),
+      prisma.order.groupBy({
+        by: ["customerId"],
+        where: { ...completed, customerId: { not: null }, createdAt: { gte: start, lte: now } },
+        _count: { _all: true },
+      }),
+      prisma.order.groupBy({ by: ["customerId"], where: { ...completed, customerId: { not: null } }, _min: { createdAt: true } }),
+      prisma.order.findMany({
+        where: { ...completed, createdAt: { gte: previousStart, lte: now } },
+        orderBy: { createdAt: "desc" }, take: 501,
+        select: { id: true, createdAt: true, items: { select: {
+          productId: true, productName: true, quantity: true,
+          product: { select: { category: { select: { name: true } } } },
+        } } },
+      }),
+    ]);
+    const previousByCurrency = new Map(previousRevenue.map((group) => [group.currency || "USD", Number(group._sum?.total ?? 0)]));
+    const currencies = new Set([
+      ...currentRevenue.map((group) => group.currency || "USD"),
+      ...previousRevenue.map((group) => group.currency || "USD"),
+    ]);
+    const revenueByCurrency = [...currencies].sort().map((currency) => {
+      const current = currentRevenue.find((group) => (group.currency || "USD") === currency);
+      const revenue = Number(current?._sum?.total ?? 0);
+      const orderCount = current?._count?._all ?? 0;
+      const previous = previousByCurrency.get(currency) || 0;
+      return {
+        currency, revenue, orderCount,
+        averageOrderValue: orderCount ? revenue / orderCount : 0,
+        previousRevenue: previous,
+        revenueChangePercent: previous > 0 ? ((revenue - previous) / previous) * 100 : null,
+      };
+    });
+    const purchasingCustomers = customersInPeriod.length;
+    const repeatPurchasers = customersInPeriod.filter((group) => (group._count?._all ?? 0) >= 2).length;
+    const firstPurchases = new Map(firstPurchaseGroups.map((group) => [
+      group.customerId, group._min?.createdAt ? new Date(group._min.createdAt).getTime() : null,
+    ]));
+    const firstTimeBuyers = customersInPeriod.filter((group) => {
+      const first = firstPurchases.get(group.customerId);
+      return first !== null && first !== undefined && first >= start.getTime() && first <= now.getTime();
+    }).length;
+    const sampleLimit = 500;
+    const limitReached = sampledOrders.length > sampleLimit;
+    const orders = sampledOrders.slice(0, sampleLimit);
+    const itemStats = new Map();
+    const pairStats = new Map();
+    let analysedCurrentOrders = 0;
+    for (const order of orders) {
+      const current = new Date(order.createdAt) >= start;
+      if (current) analysedCurrentOrders += 1;
+      const distinct = new Map();
+      for (const line of order.items || []) {
+        const name = String(line.productName || "Catalog item").trim();
+        const key = line.productId || "name:" + name.toLowerCase();
+        const item = itemStats.get(key) || {
+          productId: line.productId || null, name, category: line.product?.category?.name || null,
+          currentUnits: 0, previousUnits: 0, currentOrders: new Set(),
+        };
+        if (current) { item.currentUnits += Number(line.quantity || 0); item.currentOrders.add(order.id); }
+        else item.previousUnits += Number(line.quantity || 0);
+        if (!item.category && line.product?.category?.name) item.category = line.product.category.name;
+        itemStats.set(key, item);
+        if (current) distinct.set(key, name);
+      }
+      if (current) {
+        const keys = [...distinct.keys()].sort().slice(0, 20);
+        for (let left = 0; left < keys.length; left += 1) {
+          for (let right = left + 1; right < keys.length; right += 1) {
+            const pairKey = keys[left] + "\\u001f" + keys[right];
+            const pair = pairStats.get(pairKey) || { items: [distinct.get(keys[left]), distinct.get(keys[right])], ordersTogether: 0 };
+            pair.ordersTogether += 1;
+            pairStats.set(pairKey, pair);
+          }
+        }
+      }
+    }
+    const topItems = [...itemStats.values()].filter((item) => item.currentUnits > 0).map((item) => ({
+      productId: item.productId, name: item.name, category: item.category,
+      unitsSold: Number(item.currentUnits.toFixed(3)), orders: item.currentOrders.size,
+      previousUnitsSold: Number(item.previousUnits.toFixed(3)),
+      trendPercent: item.previousUnits > 0 ? ((item.currentUnits - item.previousUnits) / item.previousUnits) * 100 : null,
+      newlyPopular: item.previousUnits === 0 && item.currentUnits >= 3,
+    })).sort((a, b) => b.unitsSold - a.unitsSold).slice(0, 5);
+    const trendingItems = topItems.filter((item) =>
+      item.newlyPopular || (item.trendPercent !== null && item.unitsSold >= 2 && item.trendPercent >= 25))
+      .sort((a, b) => Number(b.newlyPopular) - Number(a.newlyPopular) || (b.trendPercent || 0) - (a.trendPercent || 0))
+      .slice(0, 5);
+    const combos = [...pairStats.values()].filter((pair) => pair.ordersTogether >= 2)
+      .map((pair) => ({
+        ...pair,
+        sampleOrderSharePercent: analysedCurrentOrders ? pair.ordersTogether / analysedCurrentOrders * 100 : 0,
+      })).sort((a, b) => b.ordersTogether - a.ordersTogether).slice(0, 3);
+    const recommendations = [];
+    if (combos.length) recommendations.push({
+      type: "COMBO", title: "Test a " + combos[0].items.join(" + ") + " combo",
+      reason: "These items appeared together in " + combos[0].ordersTogether + " completed orders in the analysed sample.",
+      action: "Create a bundle and measure take-up and average order value.", view: "products",
+    });
+    if (trendingItems.length) recommendations.push({
+      type: "TREND", title: "Give " + trendingItems[0].name + " more visibility",
+      reason: trendingItems[0].newlyPopular
+        ? "It sold " + trendingItems[0].unitsSold + " units and had no sampled sales in the comparison period."
+        : "Its sampled unit sales increased " + trendingItems[0].trendPercent.toFixed(0) + "% compared with the previous period.",
+      action: "Feature it in your storefront and compare subsequent sales.", view: "products",
+    });
+    const categoryLeader = topItems.find((item) => item.category);
+    if (categoryLeader) recommendations.push({
+      type: "NEW_ITEM", title: "Test a new item in " + categoryLeader.category,
+      reason: categoryLeader.name + " is the strongest sampled seller in this category (" + categoryLeader.unitsSold + " units).",
+      action: "Try a complementary item or variation, then compare sales before expanding.", view: "products",
+    });
+    const repeatPurchaseRate = purchasingCustomers ? repeatPurchasers / purchasingCustomers * 100 : 0;
+    if (purchasingCustomers >= 5 && repeatPurchaseRate < 25) recommendations.push({
+      type: "RETENTION", title: "Create a reason for customers to return",
+      reason: "Only " + repeatPurchaseRate.toFixed(0) + "% of customers who purchased in this period ordered more than once in the period.",
+      action: "Review repeat and at-risk segments; contact customers only with marketing consent.", view: "crm",
+    });
+    const completedOrderCount = revenueByCurrency.reduce((sum, row) => sum + row.orderCount, 0);
+    if (!completedOrderCount) recommendations.push({
+      type: "DATA", title: "Record completed sales to unlock insights",
+      reason: "Smart AI needs completed orders and item details to identify buying patterns.",
+      action: "Record sales with item details and mark orders completed accurately.", view: "orders",
+    });
+    else if (analysedCurrentOrders < 5) recommendations.push({
+      type: "DATA", title: "Build a stronger sales sample",
+      reason: "Only " + analysedCurrentOrders + " recent completed orders are available for item analysis.",
+      action: "Continue recording sales with item details to improve insights.", view: "orders",
+    });
+    return {
+      periodDays: query.days, periodStart: start, periodEnd: now, previousPeriodStart: previousStart,
+      completedOrderCount, revenueByCurrency,
+      customers: { purchasingCustomers, repeatPurchasers, repeatPurchaseRate, firstTimeBuyers },
+      topItems, trendingItems, combos, recommendations: recommendations.slice(0, 4),
+      sample: { analysedCompletedOrders: orders.length, analysedCurrentOrders, limit: sampleLimit, limitReached },
+    };
+  }));
+
   app.get("/api/v1/businesses/:businessId/dashboard/summary", tenantRoute(roles.read, async ({ context }) => {
     const businessId = context.businessId;
     const [productCount, customerCount, orderCount, completedOrders, inventory] = await Promise.all([
@@ -1692,6 +1968,7 @@ export function createApiServer({
       name: nameSchema, description: z.string().max(2000).optional(), categoryId: idSchema.nullable().optional(),
       sku: z.string().trim().max(80).nullable().optional(), price: moneySchema,
       imageUrl: z.string().url().max(2048).nullable().optional(),
+      durationMinutes: z.coerce.number().int().min(5).max(480).nullable().optional(),
       status: z.enum(["DRAFT", "ACTIVE", "ARCHIVED"]).default("DRAFT"),
       trackInventory: z.boolean().default(false),
     }).strict(), request.body);
@@ -1707,8 +1984,10 @@ export function createApiServer({
     if (typeof productLimit === "number" && typeof prisma.product.count === "function" && await prisma.product.count({ where: { businessId: context.businessId } }) >= productLimit) {
       return sendError(reply, 402, "plan_limit_reached", { limit: "products", value: productLimit, action: "upgrade_plan" });
     }
+    const business = await prisma.business.findFirst({ where: { id: context.businessId }, select: { type: true } });
+    const durationMinutes = body.durationMinutes ?? (["SERVICE", "CLINIC"].includes(business?.type) ? 30 : null);
     return reply.code(201).send(await prisma.product.create({
-      data: { ...body, businessId: context.businessId, price: body.price.toFixed(2) },
+      data: { ...body, durationMinutes, businessId: context.businessId, price: body.price.toFixed(2) },
     }));
   }));
 
@@ -1721,6 +2000,7 @@ export function createApiServer({
       sku: z.string().trim().max(80).nullable().optional(),
       price: moneySchema.optional(),
       imageUrl: z.string().url().max(2048).nullable().optional(),
+      durationMinutes: z.coerce.number().int().min(5).max(480).nullable().optional(),
       status: z.enum(["DRAFT", "ACTIVE", "ARCHIVED"]).optional(),
       trackInventory: z.boolean().optional(),
     }).strict().refine((value) => Object.keys(value).length > 0), request.body);
@@ -3267,30 +3547,155 @@ export function createApiServer({
     })
   );
 
-  app.get("/api/v1/businesses/:businessId/bookings", tenantRoute(roles.admin, async ({ context, request, reply }) => {
-    const clinic = await prisma.business.findFirst({ where: { id: context.businessId, type: "CLINIC" }, select: { id: true } });
-    if (!clinic) return sendError(reply, 403, "clinic_booking_only");
+
+  app.get("/api/v1/businesses/:businessId/booking-availability", tenantRoute(roles.read, async ({ context, reply }) => {
+    const business = await prisma.business.findFirst({ where: { id: context.businessId }, select: { type: true } });
+    if (!["SERVICE", "CLINIC"].includes(business?.type)) return sendError(reply, 403, "booking_not_available_for_business_type");
+    const saved = await prisma.businessAvailability.findMany({ where: { businessId: context.businessId }, orderBy: { weekday: "asc" } });
+    const byDay = new Map(saved.map((day) => [day.weekday, day]));
+    return defaultWeeklyAvailability.map((day) => ({ ...day, ...(byDay.get(day.weekday) || {}) }));
+  }));
+  app.put("/api/v1/businesses/:businessId/booking-availability", tenantRoute(roles.admin, async ({ context, request, reply }) => {
+    const business = await prisma.business.findFirst({ where: { id: context.businessId }, select: { type: true } });
+    if (!["SERVICE", "CLINIC"].includes(business?.type)) return sendError(reply, 403, "booking_not_available_for_business_type");
+    const daySchema = z.object({
+      weekday: z.number().int().min(0).max(6), openTime: bookingTimeSchema,
+      closeTime: bookingTimeSchema, isClosed: z.boolean(),
+    }).strict().refine((day) => day.isClosed || day.closeTime > day.openTime);
+    const body = parse(z.object({
+      days: z.array(daySchema).length(7).refine((days) => new Set(days.map((day) => day.weekday)).size === 7),
+    }).strict(), request.body);
+    if (!body) return sendError(reply, 400, "invalid_booking_schedule");
+    return prisma.$transaction(async (tx) => {
+      await tx.businessAvailability.deleteMany({ where: { businessId: context.businessId } });
+      await tx.businessAvailability.createMany({ data: body.days.map((day) => ({ ...day, businessId: context.businessId })) });
+      return tx.businessAvailability.findMany({ where: { businessId: context.businessId }, orderBy: { weekday: "asc" } });
+    }, { isolationLevel: "Serializable" });
+  }));
+
+  app.get("/api/v1/businesses/:businessId/bookings", tenantRoute(roles.read, async ({ context, request, reply }) => {
+    const business = await prisma.business.findFirst({ where: { id: context.businessId }, select: { type: true } });
+    if (!["CLINIC", "SERVICE"].includes(business?.type)) return sendError(reply, 403, "booking_not_available_for_business_type");
     const q = parse(z.object({ from: z.string().datetime().optional(), to: z.string().datetime().optional(), limit: z.coerce.number().int().min(1).max(100).default(50) }), request.query);
     if (!q || (q.from && q.to && new Date(q.from) > new Date(q.to))) return sendError(reply, 400, "invalid_query");
-    return prisma.booking.findMany({ where: { businessId: context.businessId, ...(q.from || q.to ? { startsAt: { ...(q.from ? { gte: new Date(q.from) } : {}), ...(q.to ? { lte: new Date(q.to) } : {}) } } : {}) }, take: q.limit, orderBy: { startsAt: "asc" } });
+    return prisma.booking.findMany({
+      where: { businessId: context.businessId, ...(q.from || q.to ? { startsAt: { ...(q.from ? { gte: new Date(q.from) } : {}), ...(q.to ? { lte: new Date(q.to) } : {}) } } : {}) },
+      take: q.limit, orderBy: { startsAt: "asc" },
+      include: { customer: { select: { id: true, displayName: true, phone: true } } },
+    });
   }));
   app.post("/api/v1/businesses/:businessId/bookings", tenantRoute(roles.admin, async ({ request, context, reply }) => {
-    const clinic = await prisma.business.findFirst({ where: { id: context.businessId, type: "CLINIC" }, select: { id: true } });
-    if (!clinic) return sendError(reply, 403, "clinic_booking_only");
+    const business = await prisma.business.findFirst({ where: { id: context.businessId }, select: { type: true } });
+    if (!["CLINIC", "SERVICE"].includes(business?.type)) return sendError(reply, 403, "booking_not_available_for_business_type");
     const body = parse(z.object({
-      customerId: idSchema.nullable().optional(), serviceName: nameSchema,
+      customerId: idSchema.nullable().optional(), serviceId: idSchema.nullable().optional(), serviceName: nameSchema,
       startsAt: z.string().datetime(), endsAt: z.string().datetime().optional(),
       customerNote: z.string().max(1000).optional(),
     }).strict(), request.body);
     if (!body || (body.endsAt && new Date(body.endsAt) <= new Date(body.startsAt))) return sendError(reply, 400, "invalid_request");
     if (body.customerId && !await prisma.customer.findFirst({ where: { id: body.customerId, businessId: context.businessId }, select: { id: true } })) return sendError(reply, 400, "invalid_customer");
+    const service = body.serviceId ? await prisma.product.findFirst({
+      where: { id: body.serviceId, businessId: context.businessId, status: "ACTIVE" },
+      select: { id: true, name: true, durationMinutes: true },
+    }) : null;
+    if (body.serviceId && !service) return sendError(reply, 400, "invalid_service");
+    const startsAt = new Date(body.startsAt);
+    const endsAt = body.endsAt ? new Date(body.endsAt) : service
+      ? new Date(startsAt.getTime() + (service.durationMinutes || 30) * 60000) : null;
+    if (endsAt && await prisma.booking.findFirst({ where: {
+      businessId: context.businessId, status: { not: "CANCELED" },
+      startsAt: { lt: endsAt }, endsAt: { gt: startsAt },
+    }, select: { id: true } })) return sendError(reply, 409, "booking_slot_unavailable");
     const booking = await prisma.booking.create({ data: {
-      businessId: context.businessId, customerId: body.customerId ?? null,
-      serviceName: body.serviceName, startsAt: new Date(body.startsAt),
-      endsAt: body.endsAt ? new Date(body.endsAt) : null, customerNote: body.customerNote,
+      businessId: context.businessId, customerId: body.customerId ?? null, serviceId: service?.id ?? null,
+      serviceName: service?.name || body.serviceName, startsAt, endsAt, customerNote: body.customerNote,
       reference: `BK-${randomUUID().slice(0, 10).toUpperCase()}`,
     } });
     return reply.code(201).send(booking);
+  }));
+
+
+  app.get("/api/v1/public/stores/:slug/availability", async (request, reply) => {
+    const slug = parse(z.string().min(1).max(80).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/), request.params.slug);
+    const query = parse(z.object({ serviceId: idSchema, date: bookingDateSchema }).strict(), request.query);
+    if (!slug || !query || !bookingDateParts(query.date)) return sendError(reply, 400, "invalid_booking_query");
+    const business = await prisma.business.findFirst({ where: { slug, isActive: true }, select: { id: true, type: true, timezone: true } });
+    if (!business || !["SERVICE", "CLINIC"].includes(business.type)) return sendError(reply, 404, "store_not_found");
+    const service = await prisma.product.findFirst({
+      where: { id: query.serviceId, businessId: business.id, status: "ACTIVE" },
+      select: { id: true, durationMinutes: true },
+    });
+    if (!service) return sendError(reply, 404, "service_not_found");
+    const durationMinutes = service.durationMinutes || 30;
+    return {
+      date: query.date, durationMinutes,
+      slots: await slotsForService({ prisma, businessId: business.id, date: query.date, timeZone: business.timezone, durationMinutes }),
+    };
+  });
+  app.post("/api/v1/public/stores/:slug/bookings", async (request, reply) => {
+    const slug = parse(z.string().min(1).max(80).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/), request.params.slug);
+    const body = parse(z.object({
+      serviceId: idSchema, date: bookingDateSchema, time: bookingTimeSchema,
+      customerName: z.string().trim().min(2).max(160),
+      customerPhone: z.string().trim().regex(/^\\+?[0-9 ()-]{7,24}$/),
+      customerNote: z.string().trim().max(1000).optional(),
+    }).strict(), request.body);
+    if (!slug || !body || !bookingDateParts(body.date)) return sendError(reply, 400, "invalid_booking_request");
+    const business = await prisma.business.findFirst({ where: { slug, isActive: true }, select: { id: true, type: true, timezone: true } });
+    if (!business || !["SERVICE", "CLINIC"].includes(business.type)) return sendError(reply, 404, "store_not_found");
+    const service = await prisma.product.findFirst({
+      where: { id: body.serviceId, businessId: business.id, status: "ACTIVE" },
+      select: { id: true, name: true, durationMinutes: true },
+    });
+    if (!service) return sendError(reply, 404, "service_not_found");
+    const durationMinutes = service.durationMinutes || 30;
+    const slots = await slotsForService({ prisma, businessId: business.id, date: body.date, timeZone: business.timezone, durationMinutes });
+    if (!slots.includes(body.time)) return sendError(reply, 409, "booking_slot_unavailable");
+    const startsAt = localBookingTimeToUtc(body.date, body.time, business.timezone);
+    const endsAt = new Date(startsAt.getTime() + durationMinutes * 60000);
+    try {
+      const booking = await prisma.$transaction(async (tx) => {
+        const conflict = await tx.booking.findFirst({ where: {
+          businessId: business.id, status: { not: "CANCELED" },
+          startsAt: { lt: endsAt }, endsAt: { gt: startsAt },
+        }, select: { id: true } });
+        if (conflict) throw Object.assign(new Error("slot taken"), { code: "BOOKING_SLOT_TAKEN" });
+        const phone = body.customerPhone.replace(/[ ()-]/g, "");
+        let customer = await tx.customer.findFirst({ where: { businessId: business.id, phone }, select: { id: true } });
+        if (!customer) customer = await tx.customer.create({
+          data: { businessId: business.id, displayName: body.customerName, phone },
+          select: { id: true },
+        });
+        return tx.booking.create({
+          data: {
+            businessId: business.id, customerId: customer.id, serviceId: service.id,
+            serviceName: service.name, reference: `BK-${randomUUID().slice(0, 10).toUpperCase()}`,
+            startsAt, endsAt, status: "REQUESTED", customerNote: body.customerNote || null,
+          },
+          select: { id: true, reference: true, serviceName: true, startsAt: true, endsAt: true, status: true },
+        });
+      }, { isolationLevel: "Serializable" });
+      return reply.code(201).send({
+        booking, message: "Your request was received. The business will confirm your appointment.",
+      });
+    } catch (error) {
+      if (error?.code === "BOOKING_SLOT_TAKEN" || error?.code === "P2034") return sendError(reply, 409, "booking_slot_unavailable");
+      throw error;
+    }
+  });
+  app.patch("/api/v1/businesses/:businessId/bookings/:bookingId/status", tenantRoute(roles.write, async ({ context, request, reply }) => {
+    const bookingId = parse(idSchema, request.params.bookingId);
+    const body = parse(z.object({ status: z.enum(["CONFIRMED", "COMPLETED", "CANCELED", "NO_SHOW"]) }).strict(), request.body);
+    if (!bookingId || !body) return sendError(reply, 400, "invalid_request");
+    const changed = await prisma.booking.updateMany({
+      where: { id: bookingId, businessId: context.businessId, status: { in: ["REQUESTED", "CONFIRMED"] } },
+      data: { status: body.status },
+    });
+    if (changed.count !== 1) return sendError(reply, 404, "booking_not_found_or_closed");
+    return prisma.booking.findFirst({
+      where: { id: bookingId, businessId: context.businessId },
+      include: { customer: { select: { id: true, displayName: true, phone: true } } },
+    });
   }));
 
   app.get("/api/v1/businesses/:businessId/inventory", tenantRoute(roles.read, async ({ context }) => {

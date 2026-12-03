@@ -139,7 +139,98 @@ test("clinic booking endpoints reject non-clinic businesses", async () => {
     payload: { serviceName: "Consultation", startsAt: "2026-12-03T09:00:00.000Z" },
   });
   assert.equal(response.statusCode, 403);
-  assert.equal(response.json().error, "clinic_booking_only");
+  assert.equal(response.json().error, "booking_not_available_for_business_type");
+  await app.close();
+});
+
+
+
+test("weekly booking availability is tenant scoped and validates seven days", async () => {
+  const prisma = basePrisma();
+  prisma.business = { findFirst: async () => ({ id: "tenant-one", type: "SERVICE" }) };
+  let saved;
+  prisma.businessAvailability = {
+    deleteMany: async ({ where }) => assert.deepEqual(where, { businessId: "tenant-one" }),
+    createMany: async ({ data }) => { saved = data; return { count: data.length }; },
+    findMany: async () => saved || [],
+  };
+  prisma.$transaction = async (callback) => callback({ businessAvailability: prisma.businessAvailability });
+  const app = createApiServer({ prisma, botToken: token });
+  const days = Array.from({ length: 7 }, (_, weekday) => ({
+    weekday, openTime: "09:00", closeTime: "17:00", isClosed: weekday === 0,
+  }));
+  const response = await app.inject({
+    method: "PUT", url: "/api/v1/businesses/tenant-one/booking-availability", headers,
+    payload: { days },
+  });
+  assert.equal(response.statusCode, 200, response.body);
+  assert.equal(saved.length, 7);
+  const invalid = await app.inject({
+    method: "PUT", url: "/api/v1/businesses/tenant-one/booking-availability", headers,
+    payload: { days: [{ weekday: 1, openTime: "18:00", closeTime: "09:00", isClosed: false }] },
+  });
+  assert.equal(invalid.statusCode, 400);
+  await app.close();
+});
+
+test("public service availability returns future slots for the selected service duration", async () => {
+  const prisma = basePrisma();
+  prisma.business = { findFirst: async () => ({ id: "tenant-one", type: "SERVICE", timezone: "Asia/Phnom_Penh" }) };
+  prisma.product = { findFirst: async ({ where }) => where.status === "ACTIVE"
+    ? { id: "service-one", durationMinutes: 60 } : null };
+  prisma.businessAvailability = { findFirst: async () => ({
+    weekday: 1, openTime: "09:00", closeTime: "12:00", isClosed: false,
+  }) };
+  prisma.booking = { findMany: async () => [] };
+  const app = createApiServer({ prisma, botToken: token });
+  const response = await app.inject({
+    method: "GET",
+    url: "/api/v1/public/stores/demo-service/availability?serviceId=service-one&date=2027-01-04",
+  });
+  assert.equal(response.statusCode, 200, response.body);
+  assert.equal(response.json().durationMinutes, 60);
+  assert.ok(response.json().slots.includes("09:00"));
+  assert.ok(response.json().slots.includes("10:00"));
+  assert.ok(!response.json().slots.includes("12:00"));
+  await app.close();
+});
+
+test("Smart AI dashboard returns completed revenue and tenant-safe sales insights", async () => {
+  const prisma = basePrisma();
+  let firstGroupWhere;
+  prisma.order = {
+    groupBy: async ({ by, where }) => {
+      if (by.includes("currency")) return [{
+        currency: "USD", _sum: { total: "120.00" }, _count: { _all: 6 },
+      }];
+      if (by.includes("customerId") && where.createdAt) {
+        firstGroupWhere = where;
+        return [
+          { customerId: "customer-a", _count: { _all: 2 } },
+          { customerId: "customer-b", _count: { _all: 1 } },
+        ];
+      }
+      return [{ customerId: "customer-a", _min: { createdAt: new Date(Date.now() - 2 * 86400000) } },
+        { customerId: "customer-b", _min: { createdAt: new Date(Date.now() - 1 * 86400000) } }];
+    },
+    findMany: async ({ where, take }) => {
+      assert.equal(where.businessId, "tenant-one");
+      assert.equal(where.status, "COMPLETED");
+      assert.equal(take, 501);
+      return [];
+    },
+  };
+  const app = createApiServer({ prisma, botToken: token });
+  const response = await app.inject({
+    method: "GET", url: "/api/v1/businesses/tenant-one/dashboard/intelligence?days=30", headers,
+  });
+  assert.equal(response.statusCode, 200, response.body);
+  assert.equal(response.json().completedOrderCount, 6);
+  assert.equal(response.json().revenueByCurrency[0].revenue, 120);
+  assert.equal(response.json().customers.purchasingCustomers, 2);
+  assert.equal(response.json().customers.repeatPurchasers, 1);
+  assert.equal(response.json().recommendations[0].type, "DATA");
+  assert.equal(firstGroupWhere.businessId, "tenant-one");
   await app.close();
 });
 
