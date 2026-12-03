@@ -984,7 +984,7 @@ test("campaign drafts are tenant-owned and audience previews include only opted-
   assert.equal(created.statusCode, 201, created.body);
   assert.equal(campaignData.businessId, "tenant-one");
   assert.equal(campaignData.createdByUserId, "user-one");
-  assert.equal(campaignData.status, "DRAFT");
+  assert.equal(created.json().status, "DRAFT");
   const audience = await app.inject({
     method: "GET", url: "/api/v1/businesses/tenant-one/marketing/campaigns/campaign-new/audience", headers,
   });
