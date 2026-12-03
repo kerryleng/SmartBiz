@@ -244,6 +244,134 @@
       form.append(trackLabel, trackInventory);
       const submit = node("button", "Save product", "primary"); submit.type = "submit"; form.append(submit);
       root.append(form, listPanel("Products", records, (x) => x.name, (x) => `${state.business.currency} ${x.price} · ${x.status} · ${x.trackInventory ? "Inventory tracked" : "Not tracked"}`));
+    } else if (state.view === "retention") {
+      const [snapshot, preview] = await Promise.all([
+        api(base + "/retention-automation"),
+        api(base + "/retention-automation/preview"),
+      ]);
+      const config = snapshot.config || {};
+      const form = node("form", undefined, "panel");
+      form.dataset.create = "retention-automation";
+      form.append(node("h2", "Customer win-back automation"));
+      form.append(node("p", "Automatically reach customers who have not completed a purchase for the selected number of days. Only customers with active marketing consent and a linked Telegram account can receive messages."));
+      const enabledLabel = node("label", "Enable automated retention messages");
+      const enabled = node("input"); enabled.type = "checkbox"; enabled.name = "enabled"; enabled.checked = Boolean(config.enabled);
+      enabledLabel.append(enabled);
+      const inactivityLabel = node("label", "Trigger after days without a completed purchase");
+      const inactivityDays = node("input"); inactivityDays.name = "inactivityDays"; inactivityDays.type = "number";
+      inactivityDays.min = "14"; inactivityDays.max = "365"; inactivityDays.step = "1"; inactivityDays.required = true;
+      inactivityDays.value = String(config.inactivityDays ?? 30);
+      inactivityLabel.append(inactivityDays);
+      const cooldownLabel = node("label", "Do not contact the same customer again for (days)");
+      const cooldownDays = node("input"); cooldownDays.name = "cooldownDays"; cooldownDays.type = "number";
+      cooldownDays.min = "7"; cooldownDays.max = "180"; cooldownDays.step = "1"; cooldownDays.required = true;
+      cooldownDays.value = String(config.cooldownDays ?? 30);
+      cooldownLabel.append(cooldownDays);
+      const capLabel = node("label", "Maximum recipients per daily run");
+      const dailyLimit = node("input"); dailyLimit.name = "maxRecipientsPerRun"; dailyLimit.type = "number";
+      dailyLimit.min = "1"; dailyLimit.max = "100"; dailyLimit.step = "1"; dailyLimit.required = true;
+      dailyLimit.value = String(config.maxRecipientsPerRun ?? 25);
+      capLabel.append(dailyLimit);
+      const messageLabel = node("label", "Retention message");
+      const template = node("textarea"); template.name = "messageTemplate"; template.rows = 4;
+      template.maxLength = 1000; template.required = true;
+      template.value = config.messageTemplate || "Hi {customerName}, we miss you! Visit {businessName} again soon. We would love to see you.";
+      messageLabel.append(template);
+      const offerTypeLabel = node("label", "Optional checkout offer");
+      const offerType = node("select"); offerType.name = "offerType";
+      [["NONE","No discount"],["PERCENT","Percentage discount"],["FIXED","Fixed amount discount"]]
+        .forEach(([value,label]) => { const option=node("option",label); option.value=value; offerType.append(option); });
+      offerType.value = config.offerType || "NONE";
+      const discountLabel = node("label", "Discount value");
+      const discount = node("input"); discount.name = "discountValue"; discount.type = "number";
+      discount.min = "0.01"; discount.step = "0.01"; discount.value = config.discountValue ?? "";
+      discountLabel.append(discount);
+      const maxDiscountLabel = node("label", "Maximum discount for percentage offers");
+      const maxDiscount = node("input"); maxDiscount.name = "maxDiscount"; maxDiscount.type = "number";
+      maxDiscount.min = "0.01"; maxDiscount.step = "0.01"; maxDiscount.value = config.maxDiscount ?? "";
+      maxDiscountLabel.append(maxDiscount);
+      const offerDaysLabel = node("label", "Offer valid for (days)");
+      const offerDays = node("input"); offerDays.name = "offerValidDays"; offerDays.type = "number";
+      offerDays.min = "1"; offerDays.max = "30"; offerDays.step = "1";
+      offerDays.value = String(config.offerValidDays ?? 7);
+      offerDaysLabel.append(offerDays);
+      const syncOfferFields = () => {
+        const active = offerType.value !== "NONE";
+        discount.disabled = !active;
+        discount.required = active;
+        discount.max = offerType.value === "PERCENT" ? "100" : "";
+        maxDiscount.disabled = !active || offerType.value !== "PERCENT";
+        offerDays.disabled = !active;
+      };
+      offerType.addEventListener("change", syncOfferFields);
+      syncOfferFields();
+      form.append(
+        enabledLabel,inactivityLabel,cooldownLabel,capLabel,messageLabel,offerTypeLabel,offerType,
+        discountLabel,discount,maxDiscountLabel,maxDiscount,offerDaysLabel,offerDays,
+      );
+      form.append(node("p", "Personalization tokens: {customerName} and {businessName}. When enabled, the first cycle starts shortly after saving; subsequent cycles are at least 24 hours apart. Each customer can receive at most one message per cooldown period."));
+      const save = node("button", "Save retention settings", "primary"); save.type = "submit";
+      form.append(save);
+
+      const previewPanel = node("section", undefined, "panel");
+      previewPanel.append(node("h2", "Eligible audience preview"));
+      const renderPreview = (data) => {
+        previewPanel.replaceChildren(node("h2", "Eligible audience preview"));
+        const cards = node("div", undefined, "stats");
+        [
+          [data.lapsedCustomers, "Lapsed customers"],
+          [data.optedInCustomers, "Opted-in customers"],
+          [data.telegramLinkedCustomers, "Telegram linked"],
+          [data.cooldownEligibleCustomers, "Passed cooldown"],
+          [data.estimatedRecipients, "Recipients this run"],
+        ].forEach(([value,label]) => {
+          const stat = node("div", undefined, "stat");
+          stat.append(node("b", value), node("span", label));
+          cards.append(stat);
+        });
+        previewPanel.append(cards);
+        previewPanel.append(node("small",
+          `Trigger: no completed purchase for ${data.inactivityDays} days · Cooldown: ${data.cooldownDays} days · Daily cap: ${data.maxRecipientsPerRun}`,
+          "crm-contact"));
+      };
+      renderPreview(preview);
+      const actions = node("div", undefined, "crm-actions");
+      const refresh = node("button", "Refresh audience preview", "secondary"); refresh.type = "button";
+      refresh.addEventListener("click", async () => {
+        refresh.disabled = true;
+        try { renderPreview(await api(base + "/retention-automation/preview")); }
+        catch (error) { message(error.message, "error"); }
+        finally { refresh.disabled = false; }
+      });
+      const runNow = node("button", "Run retention campaign now", "primary"); runNow.type = "button";
+      runNow.disabled = !config.enabled;
+      runNow.addEventListener("click", async () => {
+        const confirmed = window.confirm("Send a retention message to the currently eligible, opted-in Telegram customers? The configured daily recipient cap and cooldown will apply.");
+        if (!confirmed) return;
+        runNow.disabled = true;
+        try {
+          const result = await api(base + "/retention-automation/run-now", { method: "POST", body: JSON.stringify({}) });
+          message(`Retention run finished: ${result.sentCount ?? 0} messages sent, ${result.failedCount ?? 0} failed.`, "success");
+          await renderView();
+        } catch (error) { message(error.message, "error"); }
+        finally { runNow.disabled = false; }
+      });
+      actions.append(refresh,runNow);
+      previewPanel.append(actions);
+      const history = node("section", undefined, "panel");
+      history.append(node("h2", "Recent automation runs"));
+      if (!snapshot.runs.length) history.append(node("p", "No retention runs yet."));
+      snapshot.runs.forEach((run) => {
+        const row = node("article", undefined, "item");
+        row.append(node("strong", run.status.replaceAll("_"," "), "order-number"));
+        row.append(node("small",
+          `${new Date(run.startedAt).toLocaleString()} · ${run.sentCount}/${run.eligibleCount} sent · ${run.failedCount} failed · ${run.skippedCount} skipped`,
+          "crm-contact"));
+        if (run.campaign?.name) row.append(node("small", run.campaign.name, "crm-contact"));
+        if (run.lastError) row.append(node("small", run.lastError, "error"));
+        history.append(row);
+      });
+      root.append(form,previewPanel,history);
     } else if (state.view === "crm") {
       const summary = await api(base + "/crm/summary");
       const filterForm = node("form", undefined, "panel");
@@ -1056,6 +1184,20 @@
       } else if (form.dataset.create === "customer") {
         path = "customers";
         payload.marketingOptIn = values.get("marketingOptIn") === "on";
+      } else if (form.dataset.create === "retention-automation") {
+        path = "retention-automation";
+        payload.enabled = values.get("enabled") === "on";
+        payload.inactivityDays = Number(values.get("inactivityDays"));
+        payload.cooldownDays = Number(values.get("cooldownDays"));
+        payload.maxRecipientsPerRun = Number(values.get("maxRecipientsPerRun"));
+        payload.offerValidDays = Number(values.get("offerValidDays"));
+        const type = String(values.get("offerType") || "NONE");
+        payload.offerType = type === "NONE" ? null : type;
+        const discountValue = String(values.get("discountValue") || "").trim();
+        const maxDiscountValue = String(values.get("maxDiscount") || "").trim();
+        payload.discountValue = discountValue ? Number(discountValue) : null;
+        payload.maxDiscount = maxDiscountValue ? Number(maxDiscountValue) : null;
+        payload.messageTemplate = String(values.get("messageTemplate") || "").trim();
       } else if (form.dataset.create === "marketing-campaign") {
         path = "marketing/campaigns";
         const offerType = String(values.get("offerType") || "NONE");
@@ -1102,12 +1244,14 @@
         payload.amount = Number(payload.amount);
       } else path = "inventory/adjustments";
       if (form.dataset.create === "inventory") payload.quantityChange = Number(payload.quantityChange);
-      const method = ["profile", "inventory-threshold"].includes(form.dataset.create) ? "PATCH" : "POST";
+      const method = form.dataset.create === "retention-automation" ? "PUT"
+        : ["profile", "inventory-threshold"].includes(form.dataset.create) ? "PATCH" : "POST";
       await api(`/api/v1/businesses/${id}/${path}`, { method, body: JSON.stringify(payload) });
       const labels = {
         product: "Product saved.", customer: "Customer saved.", profile: "Business profile updated.",
         order: "Order created.", inventory: "Stock adjustment saved.", "inventory-threshold": "Low-stock alert saved.",
         payment: "Payment recorded as pending.", "marketing-campaign": "Campaign draft saved.",
+        "retention-automation": "Retention automation settings saved.",
         "loyalty-transaction": "Loyalty points transaction recorded.",
       };
       message(labels[form.dataset.create], "success");
