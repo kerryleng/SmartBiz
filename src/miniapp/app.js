@@ -4,14 +4,15 @@
   const state = { initData: webApp?.initData || "", businesses: [], business: null, view: "overview", editingProductId: null };
   const sections = ["loading", "workspace-picker", "onboarding", "dashboard"];
   const navigationSections = {
-    home: [{ view: "overview", label: "Overview" }, { view: "notifications", label: "Notifications" }],
+    home: [{ view: "overview", label: "Overview" }],
     sales: [{ view: "orders", label: "Orders" }, { view: "payments", label: "Payments" }, { view: "bookings", label: "Appointments" }],
     catalog: [{ view: "products", label: "Catalog" }, { view: "inventory", label: "Inventory" }],
     customers: [{ view: "customers", label: "Customer list" }, { view: "crm", label: "Segments & activity" }, { view: "loyalty", label: "Loyalty" }],
-    growth: [{ view: "marketing", label: "Campaigns" }, { view: "retention", label: "Retention" }, { view: "smart-reports", label: "Smart Reports" }, { view: "analytics", label: "Analytics" }],
-    settings: [{ view: "smart-alerts", label: "Smart Alerts" }, { view: "billing", label: "Billing & plans" }, { view: "profile", label: "Business profile" }, { view: "online-store", label: "Online store" }, { view: "availability", label: "Booking availability" }],
+    growth: [{ view: "marketing", label: "Campaigns" }, { view: "retention", label: "Retention" }, { view: "analytics", label: "Analytics" }],
+    settings: [{ view: "billing", label: "Billing & plans" }, { view: "profile", label: "Business profile" }, { view: "online-store", label: "Online store" }, { view: "availability", label: "Booking availability" }],
+    intelligence: [{ view: "smart-reports", label: "Smart Reports" }, { view: "smart-alerts", label: "Smart Alerts" }, { view: "notifications", label: "Notifications" }],
   };
-  const defaultViews = { home: "overview", sales: "orders", catalog: "products", customers: "customers", growth: "marketing", settings: "billing" };
+  const defaultViews = { home: "overview", sales: "orders", catalog: "products", customers: "customers", growth: "marketing", settings: "billing", intelligence: "smart-reports" };
   const viewGroups = Object.fromEntries(Object.entries(navigationSections).flatMap(([group, items]) =>
     items.map((item) => [item.view, group])));
   if (webApp) { webApp.ready(); webApp.expand(); }
