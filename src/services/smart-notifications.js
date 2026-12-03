@@ -1,4 +1,15 @@
 const RETRY_LIMIT = 6;
+const KHMER_TITLES = {
+  ORDER_CREATED: "ទទួលបានការបញ្ជាទិញថ្មី",
+  ORDER_STATUS_CHANGED: "ស្ថានភាពការបញ្ជាទិញបានផ្លាស់ប្តូរ",
+  ORDER_CANCELED: "ការបញ្ជាទិញត្រូវបានបោះបង់",
+  PAYMENT_VERIFIED: "បានបញ្ជាក់ការទូទាត់",
+  BOOKING_CREATED: "ទទួលបានការកក់ថ្មី",
+  BOOKING_STATUS_CHANGED: "ស្ថានភាពការកក់បានផ្លាស់ប្តូរ",
+  BOOKING_CANCELED: "ការកក់ត្រូវបានបោះបង់",
+  CUSTOMER_CREATED: "បានបន្ថែមអតិថិជនថ្មី",
+  INVENTORY_LOW: "ការជូនដំណឹងអំពីស្តុកទាប",
+};
 
 function isQuietNow(start, end, now = new Date(), timeZone = "Asia/Phnom_Penh") {
   if (!start || !end) return false;
@@ -61,7 +72,7 @@ export function createSmartNotificationRunner({ prisma, sendTelegramMessage = nu
             userId: member.userId,
             eventType: event.eventType,
             sourceEventKey: event.eventKey,
-            title: String(payload.title || "SmartBiz alert").slice(0, 160),
+            title: String(preference?.language === "km" ? (KHMER_TITLES[event.eventType] || payload.title || "ការជូនដំណឹង SmartBiz") : (payload.title || "SmartBiz alert")).slice(0, 160),
             body: String(payload.body || "").slice(0, 4000),
             metadata: payload.metadata || undefined,
           }],
