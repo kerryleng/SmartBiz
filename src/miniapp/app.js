@@ -1190,7 +1190,7 @@
         payload.inactivityDays = Number(values.get("inactivityDays"));
         payload.cooldownDays = Number(values.get("cooldownDays"));
         payload.maxRecipientsPerRun = Number(values.get("maxRecipientsPerRun"));
-        payload.offerValidDays = Number(values.get("offerValidDays"));
+        payload.offerValidDays = Number(values.get("offerValidDays") || 7);
         const type = String(values.get("offerType") || "NONE");
         payload.offerType = type === "NONE" ? null : type;
         const discountValue = String(values.get("discountValue") || "").trim();
