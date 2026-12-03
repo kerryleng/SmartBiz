@@ -688,7 +688,7 @@ test("merchant onboarding and tenant workflows persist safely in PostgreSQL", as
     assert.ok(retentionContact.lastSentAt instanceof Date);
     await prisma.customerRetentionAutomation.update({
       where: { businessId: businessA.businessId },
-      data: { nextRunAt: new Date(Date.now() - 1000) },
+      data: { nextRunAt: new Date(Date.now() - 1000), lastRunAt: new Date(Date.now() - 25 * 60 * 60 * 1000) },
     });
     const scheduledTick = await retentionRunner.runDueAutomations();
     assert.equal(scheduledTick.checked, 1);
