@@ -41,7 +41,7 @@ export function createSmartNotificationRunner({ prisma, sendTelegramMessage = nu
     const [business, members] = await Promise.all([
       prisma.business.findFirst({
         where: { id: event.businessId },
-        select: { name: true, timezone: true },
+        select: { name: true, timezone: true, subscription: { select: { status: true, currentPeriodEnd: true, plan: { select: { entitlements: true } } } } },
       }),
       prisma.businessMember.findMany({
         where: { businessId: event.businessId, isActive: true },
