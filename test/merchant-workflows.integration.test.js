@@ -300,6 +300,12 @@ test("merchant onboarding and tenant workflows persist safely in PostgreSQL", as
     assert.deepEqual(campaignPerformance.json().attributedRevenueByCurrency, [
       { currency: "KHR", revenue: 4.5, orderCount: 1 },
     ]);
+    assert.equal(campaignPerformance.json().reservedRedemptions, 0);
+    assert.equal(campaignPerformance.json().redeemedOffers, 1);
+    assert.equal(campaignPerformance.json().releasedRedemptions, 1);
+    assert.deepEqual(campaignPerformance.json().discountsAppliedByCurrency, [
+      { currency: "KHR", discountAmount: 0.5, redemptionCount: 1 },
+    ]);
     const fullOrderHistory = await prisma.orderStatusHistory.findMany({
       where: { businessId: businessA.businessId, orderId: orderResponse.json().id },
       orderBy: { createdAt: "asc" },
@@ -408,6 +414,12 @@ test("merchant onboarding and tenant workflows persist safely in PostgreSQL", as
     assert.equal(analytics.json().campaigns.conversionRate, 100);
     assert.deepEqual(analytics.json().campaigns.attributedRevenueByCurrency, [
       { currency: "KHR", revenue: 4.5, orderCount: 1 },
+    ]);
+    assert.equal(analytics.json().campaigns.reservedOffers, 0);
+    assert.equal(analytics.json().campaigns.redeemedOffers, 1);
+    assert.equal(analytics.json().campaigns.releasedOffers, 1);
+    assert.deepEqual(analytics.json().campaigns.discountsAppliedByCurrency, [
+      { currency: "KHR", discountAmount: 0.5, redemptionCount: 1 },
     ]);
     assert.equal(analytics.json().campaigns.revenueAttributionAvailable, true);
     assert.equal(analytics.json().loyalty.memberCount, 1);
@@ -610,6 +622,7 @@ test("merchant onboarding and tenant workflows persist safely in PostgreSQL", as
       // Remove dependent records in FK-safe order before deleting the tenant.
       await prisma.orderItem.deleteMany({ where: { businessId } });
       await prisma.payment.deleteMany({ where: { businessId } });
+      await prisma.campaignOfferRedemption.deleteMany({ where: { businessId } });
       await prisma.order.deleteMany({ where: { businessId } });
       await prisma.campaignAttribution.deleteMany({ where: { businessId } });
       await prisma.marketingCampaign.deleteMany({ where: { businessId } });
