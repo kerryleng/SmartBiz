@@ -37,7 +37,11 @@ test("serves Mini App client which sends Telegram initData in authorization head
   assert.ok(response.body.includes("Add a product"));
   assert.ok(response.body.includes("Add a customer"));
   assert.ok(response.body.includes("Create an order"));
+  assert.ok(response.body.includes("Record a payment"));
+  assert.ok(response.body.includes("/payments"));
+  assert.ok(response.body.includes("Confirm received"));
   assert.ok(response.body.includes("Update status"));
+  assert.ok(response.body.includes('data-view="payments">Payments'));
   assert.ok(response.body.includes("order-status-badge"));
   assert.ok(response.body.includes("order-total"));
   assert.ok(response.body.includes('order-status-badge status-${String(order.status).toLowerCase()}'));
