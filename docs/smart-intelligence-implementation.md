@@ -106,3 +106,22 @@ Do not merge to production until all tests pass, staging migration is applied, a
 - No email UI until a real email delivery provider is configured.
 - No claims of AI prediction where the underlying sample is insufficient.
 - No production schema migration or production deployment during staging implementation.
+
+
+## Implementation progress — December 3, 2026
+
+Completed on `feature/smart-intelligence-center`:
+- Added tenant-scoped preferences, notification inbox, and outbox models with migrations 0013 and 0014.
+- Added background outbox processing with retry/backoff, stale-processing recovery, recipient idempotency, quiet hours using the business timezone, and Khmer alert titles.
+- Added tenant-scoped preference, inbox, mark-read, Telegram test, and Smart Reports APIs.
+- Added event hooks for order creation/status, verified payments, booking creation/status, customer creation, and low-stock threshold crossings.
+- Added Mini App Smart Alerts settings, notification inbox, and Smart Reports screens with service-vs-commerce category-aware event controls.
+- Added automated worker tests and included them in the standard test command.
+- Added CI trigger coverage for this feature branch.
+
+Remaining release gates:
+- Confirm the latest branch head passes the full CI workflow after the final code changes.
+- Apply migrations and verify Telegram delivery from a real merchant account on the staging environment.
+- Verify mobile UI and tenant isolation in staging.
+- Review plan entitlements for Telegram delivery before enabling it broadly.
+- Keep production unchanged until the owner explicitly approves release.
