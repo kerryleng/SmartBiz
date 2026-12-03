@@ -216,7 +216,6 @@ test("public service booking lifecycle blocks occupied slots and cancellation re
       .filter((booking) => booking.businessId === where.businessId
         && booking.status !== "CANCELED"
         && booking.startsAt < where.startsAt.lt
-        && booking.startsAt < where.OR[0].endsAt.gt
         && booking.endsAt > where.OR[0].endsAt.gt)
       .map(({ startsAt, endsAt }) => ({ startsAt, endsAt })),
     updateMany: async ({ where, data }) => {
