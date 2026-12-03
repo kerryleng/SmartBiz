@@ -243,7 +243,7 @@
       "new-workspace": "+ Create another business"
     };
     Object.entries(onboardingCopy).forEach(([selector, value]) => {
-      const element = document.querySelector("#" + selector.replace(" ", " #"));
+      const element = document.querySelector(selector.startsWith("#") ? selector : "#" + selector);
       if (element) element.textContent = t(value);
     });
     const labels = { "business-name":"Business name", "business-type":"Business type", "business-phone":"Phone (optional)", "business-currency":"Default currency" };
