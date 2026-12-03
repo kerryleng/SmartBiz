@@ -126,11 +126,39 @@
       const submit = node("button", "Save customer", "primary"); submit.type = "submit"; form.append(submit);
       root.append(form, listPanel("Customers", records, (x) => x.displayName || [x.firstName, x.lastName].filter(Boolean).join(" ") || "Unnamed customer", (x) => x.phone || x.email || ""));
     } else if (state.view === "orders") {
-      const records = await api(base + "/orders");
-      root.append(listPanel("Orders", records, (x) => x.orderNumber || x.id, (x) => `${x.status} · ${state.business.currency} ${x.total}`));
+      const [records, products, customers] = await Promise.all([api(base + "/orders"), api(base + "/products?status=ACTIVE"), api(base + "/customers")]);
+      const form = node("form", undefined, "panel"); form.dataset.create = "order";
+      form.append(node("h2", "Create an order"));
+      const productLabel = node("label", "Product"); productLabel.htmlFor = "order-product";
+      const productSelect = node("select"); productSelect.id = "order-product"; productSelect.name = "productId"; productSelect.required = true;
+      products.forEach((product) => { const option = node("option", `${product.name} · ${state.business.currency} ${product.price}`); option.value = product.id; productSelect.append(option); });
+      const customerLabel = node("label", "Customer (optional)"); customerLabel.htmlFor = "order-customer";
+      const customerSelect = node("select"); customerSelect.id = "order-customer"; customerSelect.name = "customerId";
+      const none = node("option", "Walk-in customer"); none.value = ""; customerSelect.append(none);
+      customers.forEach((customer) => { const option=node("option",customer.displayName || customer.phone || customer.id); option.value=customer.id; customerSelect.append(option); });
+      const quantityLabel = node("label", "Quantity"); quantityLabel.htmlFor = "order-quantity";
+      const quantity = node("input"); quantity.id = "order-quantity"; quantity.name = "quantity"; quantity.type = "number"; quantity.min = "0.001"; quantity.step = "0.001"; quantity.value = "1"; quantity.required = true;
+      const submit = node("button", "Create order", "primary"); submit.type = "submit";
+      if (!products.length) { form.append(node("p", "Add an active product before creating an order.")); submit.disabled = true; }
+      form.append(productLabel,productSelect,customerLabel,customerSelect,quantityLabel,quantity,submit);
+      root.append(form, listPanel("Orders", records, (x) => x.orderNumber || x.id, (x) => `${x.status} · ${state.business.currency} ${x.total}`));
     } else if (state.view === "inventory") {
-      const records = await api(base + "/inventory");
-      root.append(listPanel("Inventory", records, (x) => x.product?.name || x.productName || x.id, (x) => `${x.quantity} ${x.unit || "unit"}`));
+      const [records, products] = await Promise.all([api(base + "/inventory"), api(base + "/products")]);
+      const form = node("form", undefined, "panel"); form.dataset.create = "inventory";
+      form.append(node("h2", "Adjust stock"));
+      const productLabel = node("label", "Product"); productLabel.htmlFor = "stock-product";
+      const productSelect = node("select"); productSelect.id = "stock-product"; productSelect.name = "productId"; productSelect.required = true;
+      products.forEach((product) => { const option=node("option",product.name); option.value=product.id; productSelect.append(option); });
+      const quantityLabel = node("label", "Quantity change (+ add, − remove)"); quantityLabel.htmlFor = "stock-quantity";
+      const quantity = node("input"); quantity.id = "stock-quantity"; quantity.name = "quantityChange"; quantity.type = "number"; quantity.step = "0.001"; quantity.required = true;
+      const typeLabel = node("label", "Reason type"); typeLabel.htmlFor = "stock-type";
+      const type = node("select"); type.id = "stock-type"; type.name = "type";
+      [["OPENING","Opening stock"],["PURCHASE","Purchase"],["ADJUSTMENT","Adjustment"],["RETURN","Return"],["WASTE","Waste"]].forEach(([value,label])=>{const option=node("option",label);option.value=value;type.append(option);});
+      const reasonLabel = node("label", "Note (optional)"); reasonLabel.htmlFor = "stock-reason";
+      const reason = node("input"); reason.id = "stock-reason"; reason.name = "reason"; reason.type = "text"; reason.maxLength = 500;
+      const submit = node("button", "Save stock adjustment", "primary"); submit.type = "submit"; if (!products.length) submit.disabled = true;
+      form.append(productLabel,productSelect,quantityLabel,quantity,typeLabel,type,reasonLabel,reason,submit);
+      root.append(form, listPanel("Inventory", records, (x) => x.product?.name || x.productName || x.id, (x) => `${x.quantity} ${x.unit || "unit"}`));
     } else if (state.view === "profile") {
       const profile = await api(base + "/profile");
       const panel = node("section", undefined, "panel");
@@ -155,10 +183,20 @@
       const values = new FormData(form);
       const payload = Object.fromEntries([...values.entries()].map(([key, value]) => [key, String(value).trim()]).filter(([, value]) => value !== ""));
       const id = encodeURIComponent(state.business.businessId);
-      await api(`/api/v1/businesses/${id}/${form.dataset.create === "product" ? "products" : "customers"}`, {
-        method: "POST", body: JSON.stringify(payload),
-      });
-      message(form.dataset.create === "product" ? "Product saved." : "Customer saved.", "success");
+      let path;
+      if (form.dataset.create === "product") path = "products";
+      else if (form.dataset.create === "customer") path = "customers";
+      else if (form.dataset.create === "order") {
+        path = "orders";
+        const order = { items: [{ productId: payload.productId, quantity: Number(payload.quantity) }] };
+        if (payload.customerId) order.customerId = payload.customerId;
+        Object.assign(payload, order);
+        delete payload.productId; delete payload.quantity; delete payload.customerId;
+      } else path = "inventory/adjustments";
+      if (form.dataset.create === "inventory") payload.quantityChange = Number(payload.quantityChange);
+      await api(`/api/v1/businesses/${id}/${path}`, { method: "POST", body: JSON.stringify(payload) });
+      const labels = { product: "Product saved.", customer: "Customer saved.", order: "Order created.", inventory: "Stock adjustment saved." };
+      message(labels[form.dataset.create], "success");
       await renderView();
     } catch (error) { message(error.message, "error"); }
     finally { submit.disabled = false; }
