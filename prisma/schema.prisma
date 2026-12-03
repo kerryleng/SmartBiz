@@ -218,7 +218,7 @@ model Product {
   updatedAt   DateTime      @updatedAt
 
   business Business  @relation(fields: [businessId], references: [id], onDelete: Cascade)
-  category Category? @relation(fields: [businessId, categoryId], references: [businessId, id], onDelete: SetNull)
+  category Category? @relation(fields: [businessId, categoryId], references: [businessId, id], onDelete: NoAction)
   orderItems OrderItem[]
   inventoryItem InventoryItem?
 
