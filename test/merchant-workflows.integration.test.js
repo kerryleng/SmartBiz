@@ -158,7 +158,7 @@ test("merchant onboarding and tenant workflows persist safely in PostgreSQL", as
     assert.equal(crmSummary.json().newCustomers, 1);
     assert.equal(crmSummary.json().repeatCustomers, 0);
     assert.equal(crmSummary.json().neverPurchased, 0);
-    assert.equal(crmSummary.json().attributedSalesTotal, 5);
+    assert.deepEqual(crmSummary.json().attributedSalesByCurrency, { KHR: 5 });
 
     const crmCustomers = await app.inject({
       method: "GET",
@@ -169,7 +169,7 @@ test("merchant onboarding and tenant workflows persist safely in PostgreSQL", as
     assert.equal(crmCustomers.json().length, 1);
     assert.equal(crmCustomers.json()[0].segment, "NEW");
     assert.equal(crmCustomers.json()[0].completedOrderCount, 1);
-    assert.equal(Number(crmCustomers.json()[0].lifetimeValue), 5);
+    assert.deepEqual(crmCustomers.json()[0].lifetimeValueByCurrency, { KHR: 5 });
     assert.equal(crmCustomers.json()[0].recentPurchases.length, 1);
     assert.equal(crmCustomers.json()[0].recentPurchases[0].items[0].productName, "Coffee");
 
