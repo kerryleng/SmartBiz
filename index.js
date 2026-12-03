@@ -4,6 +4,7 @@ import { Telegraf } from "telegraf";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "./src/generated/prisma/client.js";
 import { createApiServer } from "./src/api/app.js";
+import { createCustomerRetentionRunner } from "./src/services/customer-retention.js";
 import { configureTelegramMenuButton, registerTelegramHandlers } from "./src/bot/telegram-bot.js";
 
 const BOT_TOKEN = process.env.BOT_TOKEN;
@@ -77,6 +78,29 @@ if (bot) {
   });
 }
 
+const retentionRunner = createCustomerRetentionRunner({
+  prisma,
+  sendTelegramMessage: bot
+    ? (chatId, text, extra) => bot.telegram.sendMessage(chatId, text, extra)
+    : null,
+  getTelegramStatus: () => botStarted ? "running" : (bot ? "starting" : "disabled"),
+  trackingBaseUrl: WEB_APP_URL ? new URL(WEB_APP_URL).origin : null,
+  logger: console,
+});
+let retentionTimer = null;
+
+function startRetentionScheduler() {
+  if (retentionTimer || !bot) return;
+  const tick = () => {
+    void retentionRunner.runDueAutomations().catch((error) => {
+      console.error("[SMARTBIZ] Retention scheduler error:", error);
+    });
+  };
+  tick();
+  retentionTimer = setInterval(tick, 60 * 1000);
+  retentionTimer.unref?.();
+}
+
 const app = createApiServer({
   prisma,
   botToken: BOT_TOKEN,
@@ -86,6 +110,7 @@ const app = createApiServer({
   sendTelegramMessage: bot
     ? (chatId, text, extra) => bot.telegram.sendMessage(chatId, text, extra)
     : null,
+  runRetentionAutomation: retentionRunner.runAutomationById,
 });
 
 async function start() {
@@ -106,6 +131,7 @@ async function start() {
       const polling = bot.launch(() => {
         botStarted = true;
         console.log("[SMARTBIZ] Telegram bot started successfully.");
+        startRetentionScheduler();
         void configureTelegramMenuButton(bot, { webAppUrl: WEB_APP_URL, logger: console })
           .catch((error) => {
             console.error("[SMARTBIZ] Telegram menu button setup failed:", error);
@@ -133,6 +159,8 @@ async function shutdown(signal) {
   shuttingDown = true;
   console.log(`[SMARTBIZ] Received ${signal}. Shutting down...`);
   botStarted = false;
+  if (retentionTimer) clearInterval(retentionTimer);
+  retentionTimer = null;
   bot?.stop(signal);
   await Promise.allSettled([app.close(), prisma.$disconnect()]);
   process.exit(0);
