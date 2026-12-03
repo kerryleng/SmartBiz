@@ -90,7 +90,6 @@
     setText(".hero h1",c.heroTitle);
     setText(".hero > p",c.heroDesc);
     document.querySelectorAll(".hero .tag").forEach((node,i)=>node.textContent=c.tags[i]);
-    setText("#pilot-form").textContent===undefined?null:null;
     setText(".grid > section.panel h2",c.formTitle);
     setText(".grid > section.panel > p.muted",c.formIntro);
     Object.entries(c.labels).forEach(([id,value])=>setLabel(id,value));
