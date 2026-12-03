@@ -698,9 +698,9 @@
       const inApp = node("input"); inApp.type = "checkbox"; inApp.checked = prefs.inAppEnabled;
       const inAppLabel = node("label", "In-app notifications"); inAppLabel.prepend(inApp); panel.append(inAppLabel);
       const telegram = node("input"); telegram.type = "checkbox"; telegram.checked = prefs.telegramEnabled;
-      telegram.disabled = !prefs.telegramDeliveryAvailable || !prefs.telegramLinked;
+      telegram.disabled = !prefs.telegramEligible || !prefs.telegramDeliveryAvailable || !prefs.telegramLinked;
       const telegramLabel = node("label", "Telegram notifications"); telegramLabel.prepend(telegram); panel.append(telegramLabel);
-      panel.append(node("small", !prefs.telegramDeliveryAvailable ? "Telegram delivery is not active on this server." : !prefs.telegramLinked ? "Open SmartBiz through your Telegram account to connect." : "Notifications are sent to the Telegram account used to open this workspace."));
+      panel.append(node("small", !prefs.telegramEligible ? "Telegram alerts are included with Pro and Pro+ plans." : !prefs.telegramDeliveryAvailable ? "Telegram delivery is not active on this server." : !prefs.telegramLinked ? "Open SmartBiz through your Telegram account to connect." : "Notifications are sent to the Telegram account used to open this workspace."));
       panel.append(node("h3", "Quiet hours"), node("p", "Optional. Non-urgent Telegram alerts will be paused during these hours (business local time)."));
       const quietStart = node("input"); quietStart.type = "time"; quietStart.value = prefs.quietHoursStart || ""; quietStart.setAttribute("aria-label", "Quiet hours start");
       const quietEnd = node("input"); quietEnd.type = "time"; quietEnd.value = prefs.quietHoursEnd || ""; quietEnd.setAttribute("aria-label", "Quiet hours end");
@@ -733,7 +733,7 @@
         finally { save.disabled = false; }
       });
       const test = node("button", "Send test Telegram notification", "secondary"); test.type = "button";
-      test.disabled = !prefs.telegramDeliveryAvailable || !prefs.telegramLinked;
+      test.disabled = !prefs.telegramEligible || !prefs.telegramDeliveryAvailable || !prefs.telegramLinked;
       test.addEventListener("click", async () => {
         test.disabled = true;
         try { await api(base + "/smart-alerts/test-telegram", { method: "POST", body: "{}" }); message("Test Telegram notification sent. Check your Telegram chat.", "success"); }
