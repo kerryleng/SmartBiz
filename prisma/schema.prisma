@@ -659,7 +659,7 @@ model CustomerRetentionRun {
 
   business Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
   automation CustomerRetentionAutomation @relation(fields: [businessId, automationId], references: [businessId, id], onDelete: Cascade)
-  campaign MarketingCampaign? @relation(fields: [businessId, campaignId], references: [businessId, id], onDelete: SetNull)
+  campaign MarketingCampaign? @relation(fields: [businessId, campaignId], references: [businessId, id], onDelete: Restrict)
 
   @@unique([businessId, id])
   @@unique([businessId, campaignId])
