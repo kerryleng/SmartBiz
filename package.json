@@ -11,7 +11,8 @@
     "db:generate": "prisma generate",
     "db:migrate:dev": "prisma migrate dev",
     "db:seed": "node prisma/seed.js",
-    "test": "node --test"
+    "test": "node --test",
+    "test:integration": "node --test test/tenant-isolation.integration.test.js"
   },
   "engines": {
     "node": ">=20.19.0"
