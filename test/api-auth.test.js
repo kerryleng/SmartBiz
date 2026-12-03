@@ -16,7 +16,13 @@ function initData() {
   return params.toString();
 }
 function mockPrisma(result) {
-  return { businessMember: { findFirst: async () => result } };
+  return {
+    businessMember: { findFirst: async () => result },
+    subscription: { findUnique: async () => ({
+      status: "ACTIVE",
+      plan: { id: "plan-free", code: "FREE", name: "Free", entitlements: { tier: "FREE", featureFlags: [], limits: {} } },
+    }) },
+  };
 }
 
 test("rejects requests without Telegram authentication", async () => {
