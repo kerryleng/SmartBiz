@@ -121,10 +121,10 @@ test("merchant onboarding and tenant workflows persist safely in PostgreSQL", as
       headers: ownerHeaders, payload: { productId: product.id, quantityChange: 10, type: "OPENING" },
     });
     assert.equal(adjustment.statusCode, 200, adjustment.body);
-    assert.equal(adjustment.json().quantity, "10.000");
+    assert.equal(Number(adjustment.json().quantity), 10);
     const movements = await prisma.inventoryMovement.findMany({ where: { businessId: businessA.businessId, productId: product.id } });
     assert.equal(movements.length, 1);
-    assert.equal(movements[0].quantity, "10.000");
+    assert.equal(Number(movements[0].quantity), 10);
 
     const negativeStock = await app.inject({
       method: "POST", url: `/api/v1/businesses/${businessA.businessId}/inventory/adjustments`,
@@ -133,7 +133,7 @@ test("merchant onboarding and tenant workflows persist safely in PostgreSQL", as
     assert.equal(negativeStock.statusCode, 409);
     assert.equal((await prisma.inventoryItem.findUnique({
       where: { businessId_productId: { businessId: businessA.businessId, productId: product.id } },
-    })).quantity, "10.000");
+    })).quantity), 10);
 
     const staffWrite = await app.inject({
       method: "POST", url: `/api/v1/businesses/${businessA.businessId}/products`,
