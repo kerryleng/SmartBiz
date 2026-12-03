@@ -174,11 +174,18 @@
           metricCard(data.campaigns.failedCount, "Failed"),
           metricCard(data.campaigns.skippedCount, "Skipped"),
           metricCard(percent(data.campaigns.deliveryRate), "Delivery rate"),
+          metricCard(data.campaigns.uniqueClicks, "Customers who clicked"),
+          metricCard(data.campaigns.clickCount, "Total offer-link visits"),
+          metricCard(data.campaigns.convertedCustomers, "Customers converted"),
+          metricCard(data.campaigns.convertedOrders, "Attributed completed orders"),
+          metricCard(percent(data.campaigns.conversionRate), "Click-to-customer conversion"),
         );
         campaignPanel.append(campaignStats);
-        const attributionNotice = node("p", data.campaigns.revenueAttributionAvailable
-          ? "Campaign revenue attribution is available."
-          : data.campaigns.revenueAttributionNote);
+        data.campaigns.attributedRevenueByCurrency.forEach((row) => {
+          campaignPanel.append(metricCard(amount(row.currency,row.revenue), `Attributed sales · ${row.currency}`));
+        });
+        const attributionNotice = node("p",
+          `Attribution uses last-click: the order must belong to the same customer and be created within ${data.campaigns.attributionWindowDays} days after clicking a delivered offer link. Only completed orders count.`);
         attributionNotice.className = "analytics-note";
         campaignPanel.append(attributionNotice);
         content.append(campaignPanel);
@@ -197,7 +204,7 @@
         loyaltyPanel.append(loyaltyStats);
         content.append(loyaltyPanel);
 
-        const footnote = node("p", `Reporting window: ${new Date(data.periodStart).toLocaleDateString()}–${new Date(data.periodEnd).toLocaleDateString()}. Revenue attribution is not reported until campaign clicks and resulting orders can be reliably connected.`);
+        const footnote = node("p", `Reporting window: ${new Date(data.periodStart).toLocaleDateString()}–${new Date(data.periodEnd).toLocaleDateString()}. Campaign conversions use the last eligible click within a 7-day window.`);
         footnote.className = "analytics-footnote";
         content.append(footnote);
       }
@@ -408,6 +415,35 @@
             `Delivery: ${delivery.status} · ${delivery.sentCount}/${delivery.audienceCount} sent · ${delivery.failedCount} failed · ${delivery.skippedCount} skipped`,
             "crm-contact"));
           if (delivery.startedAt) card.append(node("small", `Started: ${new Date(delivery.startedAt).toLocaleString()}`, "crm-contact"));
+          const results = node("button", "View results", "secondary"); results.type = "button";
+          results.addEventListener("click", async () => {
+            results.disabled = true;
+            try {
+              const performance = await api(base + `/marketing/campaigns/${encodeURIComponent(campaign.id)}/performance`);
+              previewPanel.replaceChildren(node("h2", `Campaign results · ${performance.campaignName}`));
+              const resultStats = node("div", undefined, "analytics-grid");
+              [
+                [performance.delivery?.sentCount ?? 0, "Messages sent"],
+                [performance.uniqueClicks, "Customers who clicked"],
+                [performance.clickCount, "Total link visits"],
+                [performance.convertedCustomers, "Customers converted"],
+                [performance.convertedOrders, "Completed orders attributed"],
+                [`${Number(performance.conversionRate).toFixed(1)}%`, "Click-to-customer conversion"],
+              ].forEach(([value,label]) => resultStats.append(metricCard(value,label)));
+              previewPanel.append(resultStats);
+              if (!performance.attributedRevenueByCurrency.length) {
+                previewPanel.append(node("p", "No completed orders have been attributed to this campaign yet."));
+              } else {
+                performance.attributedRevenueByCurrency.forEach((row) => {
+                  previewPanel.append(node("p", `Attributed sales: ${row.currency} ${Number(row.revenue).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2})} · ${row.orderCount} orders`));
+                });
+              }
+              previewPanel.append(node("small", `Last-click attribution · ${performance.attributionWindowDays}-day window · Only completed orders count`, "crm-contact"));
+              previewPanel.scrollIntoView({ behavior: "smooth", block: "start" });
+            } catch (error) { message(error.message, "error"); }
+            finally { results.disabled = false; }
+          });
+          actions.append(results);
         }
         const copy = node("button", "Copy message", "secondary"); copy.type = "button";
         copy.addEventListener("click", async () => {
