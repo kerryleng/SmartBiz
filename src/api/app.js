@@ -1,51 +1,293 @@
 import Fastify from "fastify";
+import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { verifyTelegramInitData, TelegramAuthError } from "../auth/telegram-init-data.js";
-import { resolveTenantContext, TenantAccessError } from "../auth/tenant-context.js";
+import { resolveTenantContext, requireTenantRole, TenantAccessError } from "../auth/tenant-context.js";
 
-const businessIdSchema = z.string().min(1).max(128).regex(/^[a-zA-Z0-9_-]+$/);
+const idSchema = z.string().min(1).max(128).regex(/^[a-zA-Z0-9_-]+$/);
+const nameSchema = z.string().trim().min(1).max(160);
+const moneySchema = z.coerce.number().finite().min(0).max(100000000);
+const quantitySchema = z.coerce.number().finite().min(0).max(100000000);
+const roles = {
+  read: ["OWNER", "ADMIN", "MANAGER", "STAFF"],
+  write: ["OWNER", "ADMIN", "MANAGER"],
+  admin: ["OWNER", "ADMIN"],
+};
+
+function parse(schema, value) {
+  const result = schema.safeParse(value);
+  return result.success ? result.data : null;
+}
+
+function sendError(reply, status, error, details) {
+  return reply.code(status).send({ error, ...(details ? { details } : {}) });
+}
 
 export function createApiServer({ prisma, botToken, getTelegramStatus = () => "starting" }) {
   const app = Fastify({ logger: false, bodyLimit: 1024 * 1024 });
 
+  async function identityFromRequest(request) {
+    const authorization = request.headers.authorization || "";
+    if (!authorization.startsWith("tma ")) throw new TelegramAuthError();
+    return verifyTelegramInitData(authorization.slice(4), botToken);
+  }
+
+  function tenantRoute(allowedRoles, handler) {
+    return async (request, reply) => {
+      let identity;
+      try {
+        identity = await identityFromRequest(request);
+      } catch {
+        return sendError(reply, 401, "unauthorized");
+      }
+      const businessId = parse(idSchema, request.params.businessId);
+      if (!businessId) return sendError(reply, 400, "invalid_business_id");
+      let context;
+      try {
+        context = await resolveTenantContext({ prisma, telegramId: identity.telegramId, businessId });
+        requireTenantRole(context, allowedRoles);
+      } catch (error) {
+        if (error instanceof TenantAccessError) return sendError(reply, 403, "business_access_denied");
+        request.log.error({ err: error }, "Tenant authorization failed");
+        return sendError(reply, 503, "service_unavailable");
+      }
+      try {
+        return await handler({ request, reply, context, identity });
+      } catch (error) {
+        request.log.error({ err: error }, "Business API request failed");
+        if (error?.code === "P2002") return sendError(reply, 409, "duplicate_record");
+        if (error?.code === "P2003" || error?.code === "P2025") return sendError(reply, 400, "invalid_reference");
+        return sendError(reply, 500, "internal_error");
+      }
+    };
+  }
+
   app.get("/health", async () => ({
-    status: "ok",
-    service: "SmartBiz",
-    telegram: getTelegramStatus(),
-    api: "running",
+    status: "ok", service: "SmartBiz", telegram: getTelegramStatus(), api: "running",
   }));
 
-  app.get("/api/v1/businesses/:businessId/context", async (request, reply) => {
+  app.get("/api/v1/businesses/:businessId/context",
+    tenantRoute(roles.read, async ({ context }) => ({
+      businessId: context.businessId, role: context.role,
+    }))
+  );
+
+  // Merchant onboarding creates the owner and tenant atomically. The plan is server-selected.
+  app.post("/api/v1/onboarding", async (request, reply) => {
     let identity;
-    try {
-      const authorization = request.headers.authorization || "";
-      if (!authorization.startsWith("tma ")) throw new TelegramAuthError();
-      identity = verifyTelegramInitData(authorization.slice(4), botToken);
-    } catch (error) {
-      const status = error instanceof TelegramAuthError ? 401 : 401;
-      return reply.code(status).send({ error: "unauthorized", message: "Valid Telegram Mini App authentication is required." });
-    }
+    try { identity = await identityFromRequest(request); }
+    catch { return sendError(reply, 401, "unauthorized"); }
 
-    const parsed = businessIdSchema.safeParse(request.params.businessId);
-    if (!parsed.success) {
-      return reply.code(400).send({ error: "invalid_business_id" });
-    }
+    const bodySchema = z.object({
+      name: nameSchema,
+      type: z.enum(["RESTAURANT", "ONLINE_SELLER", "CLINIC", "OTHER"]),
+      phone: z.string().trim().max(40).optional(),
+      address: z.string().trim().max(300).optional(),
+      currency: z.enum(["USD", "KHR"]).default("USD"),
+    }).strict();
+    const body = parse(bodySchema, request.body);
+    if (!body) return sendError(reply, 400, "invalid_request");
 
-    try {
-      const context = await resolveTenantContext({
-        prisma,
-        telegramId: identity.telegramId,
-        businessId: parsed.data,
+    const result = await prisma.$transaction(async (tx) => {
+      const user = await tx.user.upsert({
+        where: { telegramId: BigInt(identity.telegramId) },
+        update: {
+          firstName: identity.user.firstName,
+          lastName: identity.user.lastName,
+          username: identity.user.username,
+          languageCode: identity.user.languageCode,
+        },
+        create: {
+          telegramId: BigInt(identity.telegramId),
+          firstName: identity.user.firstName,
+          lastName: identity.user.lastName,
+          username: identity.user.username,
+          languageCode: identity.user.languageCode,
+        },
       });
-      return { businessId: context.businessId, role: context.role };
-    } catch (error) {
-      if (error instanceof TenantAccessError) {
-        return reply.code(403).send({ error: "business_access_denied" });
-      }
-      request.log.error({ err: error }, "Tenant context resolution failed");
-      return reply.code(503).send({ error: "service_unavailable" });
-    }
+      const freePlan = await tx.plan.findFirst({ where: { code: "FREE", isActive: true } });
+      if (!freePlan) throw new Error("FREE_PLAN_NOT_CONFIGURED");
+      const business = await tx.business.create({
+        data: {
+          name: body.name,
+          slug: `${body.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 36) || "business"}-${randomUUID().slice(0, 8)}`,
+          type: body.type,
+          phone: body.phone,
+          address: body.address,
+          currency: body.currency,
+          createdByUserId: user.id,
+        },
+      });
+      await tx.businessMember.create({
+        data: { businessId: business.id, userId: user.id, role: "OWNER" },
+      });
+      await tx.subscription.create({
+        data: { businessId: business.id, planId: freePlan.id, status: "ACTIVE", currency: body.currency },
+      });
+      return { businessId: business.id, name: business.name, type: business.type, role: "OWNER", plan: "FREE" };
+    });
+    return reply.code(201).send(result);
   });
+
+  app.get("/api/v1/businesses/:businessId/profile", tenantRoute(roles.read, async ({ context }) => {
+    return prisma.business.findFirst({
+      where: { id: context.businessId },
+      select: { id: true, name: true, slug: true, type: true, phone: true, email: true, address: true, currency: true, timezone: true },
+    });
+  }));
+
+  app.patch("/api/v1/businesses/:businessId/profile", tenantRoute(roles.admin, async ({ request, context, reply }) => {
+    const schema = z.object({
+      name: nameSchema.optional(),
+      phone: z.string().trim().max(40).nullable().optional(),
+      email: z.string().email().max(254).nullable().optional(),
+      address: z.string().trim().max(300).nullable().optional(),
+      currency: z.enum(["USD", "KHR"]).optional(),
+      timezone: z.string().min(1).max(80).optional(),
+    }).strict();
+    const body = parse(schema, request.body);
+    if (!body || Object.keys(body).length === 0) return sendError(reply, 400, "invalid_request");
+    return prisma.business.update({ where: { id: context.businessId }, data: body,
+      select: { id: true, name: true, type: true, phone: true, email: true, address: true, currency: true, timezone: true } });
+  }));
+
+  app.get("/api/v1/businesses/:businessId/categories", tenantRoute(roles.read, async ({ context }) =>
+    prisma.category.findMany({ where: { businessId: context.businessId, isActive: true }, orderBy: [{ sortOrder: "asc" }, { name: "asc" }] })
+  ));
+  app.post("/api/v1/businesses/:businessId/categories", tenantRoute(roles.write, async ({ request, context, reply }) => {
+    const body = parse(z.object({ name: nameSchema, sortOrder: z.number().int().min(0).max(100000).default(0) }).strict(), request.body);
+    if (!body) return sendError(reply, 400, "invalid_request");
+    return reply.code(201).send(await prisma.category.create({ data: { ...body, businessId: context.businessId } }));
+  }));
+
+  app.get("/api/v1/businesses/:businessId/products", tenantRoute(roles.read, async ({ context, request, reply }) => {
+    const query = parse(z.object({ status: z.enum(["DRAFT", "ACTIVE", "ARCHIVED"]).optional(), limit: z.coerce.number().int().min(1).max(100).default(50) }), request.query);
+    if (!query) return sendError(reply, 400, "invalid_query");
+    return prisma.product.findMany({ where: { businessId: context.businessId, ...(query.status ? { status: query.status } : {}) }, take: query.limit, orderBy: { createdAt: "desc" } });
+  }));
+  app.post("/api/v1/businesses/:businessId/products", tenantRoute(roles.write, async ({ request, context, reply }) => {
+    const body = parse(z.object({
+      name: nameSchema, description: z.string().max(2000).optional(), categoryId: idSchema.nullable().optional(),
+      sku: z.string().trim().max(80).nullable().optional(), price: moneySchema,
+      imageUrl: z.string().url().max(2048).nullable().optional(),
+      status: z.enum(["DRAFT", "ACTIVE", "ARCHIVED"]).default("DRAFT"),
+      trackInventory: z.boolean().default(false),
+    }).strict(), request.body);
+    if (!body) return sendError(reply, 400, "invalid_request");
+    return reply.code(201).send(await prisma.product.create({
+      data: { ...body, businessId: context.businessId, price: body.price.toFixed(2) },
+    }));
+  }));
+
+  app.get("/api/v1/businesses/:businessId/customers", tenantRoute(roles.read, async ({ context, request, reply }) => {
+    const q = parse(z.object({ search: z.string().trim().max(100).optional(), limit: z.coerce.number().int().min(1).max(100).default(50) }), request.query);
+    if (!q) return sendError(reply, 400, "invalid_query");
+    return prisma.customer.findMany({
+      where: { businessId: context.businessId, ...(q.search ? { OR: [
+        { displayName: { contains: q.search, mode: "insensitive" } },
+        { phone: { contains: q.search } },
+        { email: { contains: q.search, mode: "insensitive" } },
+      ] } : {}) },
+      take: q.limit, orderBy: { createdAt: "desc" },
+    });
+  }));
+  app.post("/api/v1/businesses/:businessId/customers", tenantRoute(roles.write, async ({ request, context, reply }) => {
+    const body = parse(z.object({
+      firstName: z.string().trim().max(100).optional(), lastName: z.string().trim().max(100).optional(),
+      displayName: z.string().trim().max(160).optional(), phone: z.string().trim().max(40).optional(),
+      email: z.string().email().max(254).optional(), notes: z.string().max(2000).optional(),
+    }).strict(), request.body);
+    if (!body || !Object.values(body).some(Boolean)) return sendError(reply, 400, "invalid_request");
+    return reply.code(201).send(await prisma.customer.create({ data: { ...body, businessId: context.businessId } }));
+  }));
+
+  app.post("/api/v1/businesses/:businessId/orders", tenantRoute(roles.write, async ({ request, context, reply }) => {
+    const body = parse(z.object({
+      customerId: idSchema.nullable().optional(),
+      customerNote: z.string().max(1000).optional(),
+      items: z.array(z.object({ productId: idSchema, quantity: z.coerce.number().finite().positive().max(100000) }).strict()).min(1).max(100),
+    }).strict(), request.body);
+    if (!body) return sendError(reply, 400, "invalid_request");
+    const created = await prisma.$transaction(async (tx) => {
+      if (body.customerId) {
+        const customer = await tx.customer.findFirst({ where: { id: body.customerId, businessId: context.businessId }, select: { id: true } });
+        if (!customer) throw Object.assign(new Error("Invalid customer"), { code: "P2003" });
+      }
+      const ids = [...new Set(body.items.map((item) => item.productId))];
+      const products = await tx.product.findMany({ where: { businessId: context.businessId, id: { in: ids }, status: "ACTIVE" } });
+      if (products.length !== ids.length) throw Object.assign(new Error("Invalid product"), { code: "P2003" });
+      const byId = new Map(products.map((product) => [product.id, product]));
+      const items = body.items.map((item) => {
+        const product = byId.get(item.productId);
+        const unitPrice = Number(product.price);
+        return { businessId: context.businessId, productId: product.id, productName: product.name,
+          quantity: item.quantity.toFixed(3), unitPrice: unitPrice.toFixed(2),
+          lineTotal: (unitPrice * item.quantity).toFixed(2) };
+      });
+      const subtotal = items.reduce((sum, item) => sum + Number(item.lineTotal), 0);
+      const orderNumber = `SB-${Date.now().toString(36).toUpperCase()}-${randomUUID().slice(0, 5).toUpperCase()}`;
+      return tx.order.create({
+        data: {
+          businessId: context.businessId, customerId: body.customerId ?? null, customerNote: body.customerNote,
+          orderNumber, subtotal: subtotal.toFixed(2), discount: "0.00", total: subtotal.toFixed(2),
+          items: { create: items },
+        }, include: { items: true },
+      });
+    });
+    return reply.code(201).send(created);
+  }));
+
+  app.get("/api/v1/businesses/:businessId/bookings", tenantRoute(roles.read, async ({ context, request, reply }) => {
+    const q = parse(z.object({ from: z.string().datetime().optional(), to: z.string().datetime().optional(), limit: z.coerce.number().int().min(1).max(100).default(50) }), request.query);
+    if (!q || (q.from && q.to && new Date(q.from) > new Date(q.to))) return sendError(reply, 400, "invalid_query");
+    return prisma.booking.findMany({ where: { businessId: context.businessId, ...(q.from || q.to ? { startsAt: { ...(q.from ? { gte: new Date(q.from) } : {}), ...(q.to ? { lte: new Date(q.to) } : {}) } } : {}) }, take: q.limit, orderBy: { startsAt: "asc" } });
+  }));
+  app.post("/api/v1/businesses/:businessId/bookings", tenantRoute(roles.write, async ({ request, context, reply }) => {
+    const body = parse(z.object({
+      customerId: idSchema.nullable().optional(), serviceName: nameSchema,
+      startsAt: z.string().datetime(), endsAt: z.string().datetime().optional(),
+      customerNote: z.string().max(1000).optional(),
+    }).strict(), request.body);
+    if (!body || (body.endsAt && new Date(body.endsAt) <= new Date(body.startsAt))) return sendError(reply, 400, "invalid_request");
+    if (body.customerId && !await prisma.customer.findFirst({ where: { id: body.customerId, businessId: context.businessId }, select: { id: true } })) return sendError(reply, 400, "invalid_customer");
+    const booking = await prisma.booking.create({ data: {
+      businessId: context.businessId, customerId: body.customerId ?? null,
+      serviceName: body.serviceName, startsAt: new Date(body.startsAt),
+      endsAt: body.endsAt ? new Date(body.endsAt) : null, customerNote: body.customerNote,
+      reference: `BK-${randomUUID().slice(0, 10).toUpperCase()}`,
+    } });
+    return reply.code(201).send(booking);
+  }));
+
+  app.get("/api/v1/businesses/:businessId/inventory", tenantRoute(roles.read, async ({ context }) =>
+    prisma.inventoryItem.findMany({ where: { businessId: context.businessId }, include: { product: { select: { id: true, name: true, sku: true } } }, orderBy: { updatedAt: "desc" } })
+  ));
+  app.post("/api/v1/businesses/:businessId/inventory/adjustments", tenantRoute(roles.write, async ({ request, context, reply }) => {
+    const body = parse(z.object({
+      productId: idSchema, quantityChange: z.coerce.number().finite().min(-100000000).max(100000000).refine((n) => n !== 0),
+      type: z.enum(["OPENING", "PURCHASE", "ADJUSTMENT", "RETURN", "WASTE"]),
+      unit: z.string().trim().min(1).max(30).default("unit"), reason: z.string().max(500).optional(),
+    }).strict(), request.body);
+    if (!body) return sendError(reply, 400, "invalid_request");
+    const result = await prisma.$transaction(async (tx) => {
+      const product = await tx.product.findFirst({ where: { id: body.productId, businessId: context.businessId }, select: { id: true } });
+      if (!product) throw Object.assign(new Error("Invalid product"), { code: "P2003" });
+      const existing = await tx.inventoryItem.findUnique({ where: { businessId_productId: { businessId: context.businessId, productId: body.productId } } });
+      const next = Number(existing?.quantity ?? 0) + body.quantityChange;
+      if (next < 0) throw Object.assign(new Error("Insufficient stock"), { code: "STOCK_NEGATIVE" });
+      const item = await tx.inventoryItem.upsert({
+        where: { businessId_productId: { businessId: context.businessId, productId: body.productId } },
+        create: { businessId: context.businessId, productId: body.productId, quantity: next.toFixed(3), unit: body.unit },
+        update: { quantity: next.toFixed(3), unit: body.unit },
+      });
+      await tx.inventoryMovement.create({ data: {
+        businessId: context.businessId, productId: body.productId, type: body.type,
+        quantity: body.quantityChange.toFixed(3), reason: body.reason,
+      } });
+      return item;
+    });
+    return reply.code(200).send(result);
+  }));
 
   return app;
 }
