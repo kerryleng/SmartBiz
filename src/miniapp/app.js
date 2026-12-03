@@ -371,8 +371,39 @@
       campaignMessage.placeholder = "Write your customer offer or announcement…";
       const promotionLabel = node("label", "Promotion details (optional)"); promotionLabel.htmlFor = "campaign-promotion";
       const promotion = node("input"); promotion.id = "campaign-promotion"; promotion.name = "promotionText";
-      promotion.maxLength = 240; promotion.placeholder = "e.g. 10% off until 31 December";
-      form.append(nameLabel,name,audienceLabel,audience,messageLabel,campaignMessage,promotionLabel,promotion);
+      promotion.maxLength = 240; promotion.placeholder = "e.g. Free drink with lunch";
+      const offerTypeLabel = node("label", "Checkout discount (optional)"); offerTypeLabel.htmlFor = "campaign-offer-type";
+      const offerType = node("select"); offerType.id = "campaign-offer-type"; offerType.name = "offerType";
+      [["NONE","No checkout discount"],["PERCENT","Percentage discount"],["FIXED","Fixed amount discount"]]
+        .forEach(([value,label]) => { const option=node("option",label); option.value=value; offerType.append(option); });
+      const discountValueLabel = node("label", "Discount value"); discountValueLabel.htmlFor = "campaign-discount-value";
+      const discountValue = node("input"); discountValue.id = "campaign-discount-value"; discountValue.name = "discountValue";
+      discountValue.type = "number"; discountValue.min = "0.01"; discountValue.step = "0.01";
+      discountValue.placeholder = "e.g. 10 for 10% or 5.00 fixed";
+      const maxDiscountLabel = node("label", "Maximum discount for percentage offers (optional)"); maxDiscountLabel.htmlFor = "campaign-max-discount";
+      const maxDiscount = node("input"); maxDiscount.id = "campaign-max-discount"; maxDiscount.name = "maxDiscount";
+      maxDiscount.type = "number"; maxDiscount.min = "0.01"; maxDiscount.step = "0.01";
+      const maxRedemptionsLabel = node("label", "Maximum redemptions (optional)"); maxRedemptionsLabel.htmlFor = "campaign-max-redemptions";
+      const maxRedemptions = node("input"); maxRedemptions.id = "campaign-max-redemptions"; maxRedemptions.name = "maxRedemptions";
+      maxRedemptions.type = "number"; maxRedemptions.min = "1"; maxRedemptions.step = "1";
+      const offerExpiryLabel = node("label", "Offer valid until (optional)"); offerExpiryLabel.htmlFor = "campaign-offer-expiry";
+      const offerExpiry = node("input"); offerExpiry.id = "campaign-offer-expiry"; offerExpiry.name = "offerValidUntil";
+      offerExpiry.type = "date"; offerExpiry.min = new Date().toISOString().slice(0,10);
+      offerType.addEventListener("change", () => {
+        const active = offerType.value !== "NONE";
+        discountValue.required = active;
+        discountValue.disabled = !active;
+        maxDiscount.disabled = !active || offerType.value !== "PERCENT";
+        maxRedemptions.disabled = !active;
+        offerExpiry.disabled = !active;
+        discountValue.max = offerType.value === "PERCENT" ? "100" : "";
+      });
+      offerType.dispatchEvent(new Event("change"));
+      form.append(
+        nameLabel,name,audienceLabel,audience,messageLabel,campaignMessage,
+        promotionLabel,promotion,offerTypeLabel,offerType,discountValueLabel,discountValue,
+        maxDiscountLabel,maxDiscount,maxRedemptionsLabel,maxRedemptions,offerExpiryLabel,offerExpiry,
+      );
       const save = node("button", "Save campaign draft", "primary"); save.type = "submit"; form.append(save);
       form.append(node("p", "Campaigns are drafts until an authorised merchant chooses Send Telegram campaign and confirms. Delivery is limited to customers with both recorded marketing consent and a linked Telegram account."));
       const campaignPanel = node("section", undefined, "panel");
@@ -974,6 +1005,22 @@
         payload.marketingOptIn = values.get("marketingOptIn") === "on";
       } else if (form.dataset.create === "marketing-campaign") {
         path = "marketing/campaigns";
+        const offerType = String(values.get("offerType") || "NONE");
+        delete payload.offerType;
+        delete payload.discountValue;
+        delete payload.maxDiscount;
+        delete payload.maxRedemptions;
+        delete payload.offerValidUntil;
+        if (offerType !== "NONE") {
+          payload.offerType = offerType;
+          payload.discountValue = Number(values.get("discountValue"));
+          const maxDiscountValue = String(values.get("maxDiscount") || "").trim();
+          const maxRedemptionsValue = String(values.get("maxRedemptions") || "").trim();
+          const expiry = String(values.get("offerValidUntil") || "").trim();
+          if (maxDiscountValue) payload.maxDiscount = Number(maxDiscountValue);
+          if (maxRedemptionsValue) payload.maxRedemptions = Number(maxRedemptionsValue);
+          if (expiry) payload.offerValidUntil = expiry;
+        }
       } else if (form.dataset.create === "loyalty-transaction") {
         path = "loyalty/transactions";
         const points = Number(payload.points);
