@@ -14,6 +14,13 @@ const roles = {
   write: ["OWNER", "ADMIN", "MANAGER"],
   admin: ["OWNER", "ADMIN"],
 };
+const entitlementsSchema = z.object({
+  tier: z.string().trim().min(1).max(40),
+  featureFlags: z.array(z.string().trim().min(1).max(80)).max(200),
+  limits: z.record(z.string().trim().min(1).max(80), z.union([
+    z.number().finite().nonnegative(), z.boolean(), z.string().max(100),
+  ])).refine((limits) => Object.keys(limits).length <= 100),
+}).strict();
 
 function parse(schema, value) {
   const result = schema.safeParse(value);
@@ -62,17 +69,19 @@ export function createApiServer({ prisma, botToken, getTelegramStatus = () => "s
         request.log.error({ err: error }, "Subscription lookup failed");
         return sendError(reply, 503, "service_unavailable");
       }
-      if (!subscription || !["ACTIVE", "TRIALING"].includes(subscription.status)) {
+      const periodExpired = subscription?.currentPeriodEnd
+        && new Date(subscription.currentPeriodEnd).getTime() <= Date.now();
+      if (!subscription || !["ACTIVE", "TRIALING"].includes(subscription.status) || periodExpired) {
         return sendError(reply, 402, "subscription_inactive", {
-          status: subscription?.status ?? "MISSING",
+          status: periodExpired ? "EXPIRED" : (subscription?.status ?? "MISSING"),
           action: "renew_or_contact_support",
         });
       }
-      const entitlements = subscription.plan?.entitlements;
-      if (!entitlements || typeof entitlements !== "object" || Array.isArray(entitlements)) {
-        request.log.error({ businessId }, "Plan entitlements are not configured correctly");
+      if (!subscription.plan || !entitlementsSchema.safeParse(subscription.plan.entitlements).success) {
+        request.log.error({ businessId }, "Plan or plan entitlements are not configured correctly");
         return sendError(reply, 503, "plan_configuration_error");
       }
+      const entitlements = entitlementsSchema.parse(subscription.plan.entitlements);
       context = Object.freeze({ ...context, subscription, entitlements });
       try {
         return await handler({ request, reply, context, identity });
