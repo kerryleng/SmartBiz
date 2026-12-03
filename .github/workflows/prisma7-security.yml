@@ -1,0 +1,31 @@
+name: Prisma 7 security validation
+
+on:
+  push:
+    branches:
+      - phase1-prisma7-security
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install dependencies
+        run: npm install
+      - name: Check bot entry point
+        run: node --check index.js
+      - name: Validate Prisma schema
+        run: npx prisma validate
+        env:
+          DATABASE_URL: postgresql://USER:PASSWORD@localhost:5432/smartbiz?schema=public
+      - name: Generate Prisma Client
+        run: npx prisma generate
+      - name: Audit dependencies
+        run: npm audit --audit-level=high
