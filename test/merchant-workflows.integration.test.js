@@ -82,7 +82,10 @@ test("merchant onboarding and tenant workflows persist safely in PostgreSQL", as
       headers: ownerHeaders, payload: { displayName: "Test Customer", phone: "012345678" },
     });
     assert.equal(customerResponse.statusCode, 201, customerResponse.body);
-    const customer = customerResponse.json();
+    const customer = await prisma.customer.findFirst({
+      where: { businessId: businessA.businessId, phone: "012345678" },
+    });
+    assert.ok(customer, "customer API must persist the tenant-owned customer");
 
     const orderResponse = await app.inject({
       method: "POST", url: `/api/v1/businesses/${businessA.businessId}/orders`,
