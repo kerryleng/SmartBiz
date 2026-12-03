@@ -19,21 +19,46 @@ function crmSegment(completedOrderCount, lastPurchaseAt, now = Date.now()) {
   return completedOrderCount >= 2 ? "REPEAT" : "NEW";
 }
 
+function groupCustomerPurchases(groups) {
+  const byCustomer = new Map();
+  for (const group of groups) {
+    if (!group.customerId) continue;
+    const stats = byCustomer.get(group.customerId) || {
+      completedOrderCount: 0,
+      lastPurchaseAt: null,
+      lifetimeValueByCurrency: {},
+    };
+    stats.completedOrderCount += group._count?._all ?? 0;
+    const latest = group._max?.createdAt ?? null;
+    if (latest && (!stats.lastPurchaseAt || new Date(latest) > new Date(stats.lastPurchaseAt))) {
+      stats.lastPurchaseAt = latest;
+    }
+    const currency = group.currency || "USD";
+    stats.lifetimeValueByCurrency[currency] =
+      (stats.lifetimeValueByCurrency[currency] || 0) + Number(group._sum?.total ?? 0);
+    byCustomer.set(group.customerId, stats);
+  }
+  return byCustomer;
+}
+
 function crmPurchaseStats(groups, now = Date.now()) {
+  const customers = groupCustomerPurchases(groups);
+  const attributedSalesByCurrency = {};
   const summary = {
-    purchasingCustomers: groups.length,
+    purchasingCustomers: customers.size,
     repeatCustomers: 0,
     newCustomers: 0,
     atRiskCustomers: 0,
-    attributedSalesTotal: 0,
+    attributedSalesByCurrency,
   };
-  for (const group of groups) {
-    const count = group._count?._all ?? 0;
-    const segment = crmSegment(count, group._max?.createdAt, now);
+  for (const stats of customers.values()) {
+    const segment = crmSegment(stats.completedOrderCount, stats.lastPurchaseAt, now);
     if (segment === "REPEAT") summary.repeatCustomers += 1;
     if (segment === "NEW") summary.newCustomers += 1;
     if (segment === "AT_RISK") summary.atRiskCustomers += 1;
-    summary.attributedSalesTotal += Number(group._sum?.total ?? 0);
+    for (const [currency, amount] of Object.entries(stats.lifetimeValueByCurrency)) {
+      attributedSalesByCurrency[currency] = (attributedSalesByCurrency[currency] || 0) + amount;
+    }
   }
   return summary;
 }
@@ -345,7 +370,7 @@ export function createApiServer({ prisma, botToken, getTelegramStatus = () => "s
     const [totalCustomers, purchaseGroups] = await Promise.all([
       prisma.customer.count({ where: { businessId: context.businessId } }),
       prisma.order.groupBy({
-        by: ["customerId"],
+        by: ["customerId", "currency"],
         where: { businessId: context.businessId, status: "COMPLETED", customerId: { not: null } },
         _sum: { total: true },
         _count: { _all: true },
@@ -360,7 +385,7 @@ export function createApiServer({ prisma, botToken, getTelegramStatus = () => "s
       newCustomers: purchaseStats.newCustomers,
       atRiskCustomers: purchaseStats.atRiskCustomers,
       purchasingCustomers: purchaseStats.purchasingCustomers,
-      attributedSalesTotal: purchaseStats.attributedSalesTotal,
+      attributedSalesByCurrency: purchaseStats.attributedSalesByCurrency,
       recencyWindowDays: CRM_RECENCY_DAYS,
     };
   }));
@@ -415,12 +440,12 @@ export function createApiServer({ prisma, botToken, getTelegramStatus = () => "s
       },
     });
 
-    const purchasesByCustomer = new Map(purchaseGroups.map((group) => [group.customerId, group]));
+    const purchasesByCustomer = groupCustomerPurchases(purchaseGroups);
     const now = Date.now();
     const records = customers.map((customer) => {
       const purchases = purchasesByCustomer.get(customer.id);
-      const completedOrderCount = purchases?._count?._all ?? 0;
-      const lastPurchaseAt = purchases?._max?.createdAt ?? null;
+      const completedOrderCount = purchases?.completedOrderCount ?? 0;
+      const lastPurchaseAt = purchases?.lastPurchaseAt ?? null;
       const segment = crmSegment(completedOrderCount, lastPurchaseAt, now);
       const daysSinceLastPurchase = lastPurchaseAt
         ? Math.max(0, Math.floor((now - new Date(lastPurchaseAt).getTime()) / 86400000))
@@ -435,7 +460,7 @@ export function createApiServer({ prisma, botToken, getTelegramStatus = () => "s
         notes: customer.notes,
         createdAt: customer.createdAt,
         completedOrderCount,
-        lifetimeValue: Number(purchases?._sum?.total ?? 0),
+        lifetimeValueByCurrency: purchases?.lifetimeValueByCurrency ?? {},
         lastPurchaseAt,
         daysSinceLastPurchase,
         segment,
