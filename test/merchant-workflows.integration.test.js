@@ -141,6 +141,17 @@ test("merchant onboarding and tenant workflows persist safely in PostgreSQL", as
     assert.equal(paymentResponse.json().status, "PENDING");
     assert.equal(Number(paymentResponse.json().amount), 5);
     assert.equal(paymentResponse.json().currency, "KHR");
+    const paymentId = paymentResponse.json().id;
+    const pendingPaymentHistory = await prisma.paymentStatusHistory.findMany({
+      where: { businessId: businessA.businessId, paymentId },
+      orderBy: { createdAt: "asc" },
+    });
+    assert.equal(pendingPaymentHistory.length, 1);
+    assert.equal(pendingPaymentHistory[0].previousStatus, null);
+    assert.equal(pendingPaymentHistory[0].newStatus, "PENDING");
+    assert.equal(pendingPaymentHistory[0].changedByUserId, (await prisma.user.findUnique({
+      where: { telegramId: BigInt(ownerId) },
+    })).id);
     const verifiedPayment = await app.inject({
       method: "PATCH",
       url: `/api/v1/businesses/${businessA.businessId}/payments/${paymentResponse.json().id}/status`,
@@ -150,6 +161,12 @@ test("merchant onboarding and tenant workflows persist safely in PostgreSQL", as
     assert.equal(verifiedPayment.statusCode, 200, verifiedPayment.body);
     assert.equal(verifiedPayment.json().status, "VERIFIED");
     assert.ok(verifiedPayment.json().verifiedAt);
+    const fullPaymentHistory = await prisma.paymentStatusHistory.findMany({
+      where: { businessId: businessA.businessId, paymentId },
+      orderBy: { createdAt: "asc" },
+    });
+    assert.deepEqual(fullPaymentHistory.map((entry) => entry.newStatus), ["PENDING", "VERIFIED"]);
+    assert.deepEqual(fullPaymentHistory.map((entry) => entry.previousStatus), [null, "PENDING"]);
     const listedPayments = await app.inject({
       method: "GET",
       url: `/api/v1/businesses/${businessA.businessId}/payments`,
