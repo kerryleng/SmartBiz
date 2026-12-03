@@ -289,6 +289,15 @@ export function createApiServer({ prisma, botToken, getTelegramStatus = () => "s
     return reply.code(201).send(await prisma.customer.create({ data: { ...body, businessId: context.businessId } }));
   }));
 
+  app.get("/api/v1/businesses/:businessId/orders", tenantRoute(roles.read, async ({ context }) => {
+    return prisma.order.findMany({
+      where: { businessId: context.businessId },
+      include: { items: true },
+      orderBy: { createdAt: "desc" },
+      take: 100,
+    });
+  }));
+
   app.post("/api/v1/businesses/:businessId/orders", tenantRoute(roles.write, async ({ request, context, reply }) => {
     const body = parse(z.object({
       customerId: idSchema.nullable().optional(),
