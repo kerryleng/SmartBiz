@@ -25,6 +25,14 @@ jobs:
           cache: npm
       - name: Install dependencies and update lockfile
         run: npm install
+      - name: Capture dependency audit report
+        run: npm audit --json > npm-audit.json || true
+      - name: Upload dependency audit report
+        uses: actions/upload-artifact@v4
+        with:
+          name: phase1-npm-audit
+          path: npm-audit.json
+          if-no-files-found: error
       - name: Validate Prisma schema
         env:
           DATABASE_URL: postgresql://smartbiz:smartbiz@localhost:5432/smartbiz?schema=public
