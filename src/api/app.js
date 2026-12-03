@@ -72,8 +72,7 @@ export function createApiServer({ prisma, botToken, getTelegramStatus = () => "s
         request.log.error({ businessId }, "Plan entitlements are not configured correctly");
         return sendError(reply, 503, "plan_configuration_error");
       }
-      context.subscription = subscription;
-      context.entitlements = entitlements;
+      context = Object.freeze({ ...context, subscription, entitlements });
       try {
         return await handler({ request, reply, context, identity });
       } catch (error) {
