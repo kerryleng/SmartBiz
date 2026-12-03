@@ -6,7 +6,7 @@ function safeName(customer) {
   return String(customer.displayName
     || [customer.firstName, customer.lastName].filter(Boolean).join(" ")
     || "there")
-    .replace(/[\\r\\n]+/g, " ")
+    .replace(/[\r\n]+/g, " ")
     .trim()
     .slice(0, 100) || "there";
 }
@@ -299,7 +299,7 @@ export function createCustomerRetentionRunner({
         } catch (error) {
           const code = error?.response?.error_code;
           const description = String(error?.response?.description || error?.message || "telegram_send_failed")
-            .replace(/[\\r\\n]+/g, " ").slice(0, 240);
+            .replace(/[\r\n]+/g, " ").slice(0, 240);
           await prisma.campaignDeliveryRecipient.updateMany({
             where: { id: recipient.id, businessId, status: "SENDING" },
             data: { status: "FAILED", lastError: code ? `telegram_${code}: ${description}` : description },
