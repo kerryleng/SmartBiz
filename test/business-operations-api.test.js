@@ -381,7 +381,12 @@ test("payment list is scoped to the active tenant and includes minimal order det
     assert.deepEqual(args.include.order.select, {
       id: true, orderNumber: true, total: true, currency: true, status: true,
     });
-    return [{ id: "payment-a", businessId: "tenant-one", orderId: "order-a", status: "PENDING" }];
+    assert.equal(args.include.statusHistory.take, 10);
+    assert.equal(args.include.statusHistory.orderBy.createdAt, "desc");
+    assert.deepEqual(args.include.statusHistory.select.changedBy.select, {
+      firstName: true, lastName: true, username: true,
+    });
+    return [{ id: "payment-a", businessId: "tenant-one", orderId: "order-a", status: "PENDING", statusHistory: [] }];
   } };
   const app = createApiServer({ prisma, botToken: token });
   const response = await app.inject({
@@ -395,6 +400,7 @@ test("payment list is scoped to the active tenant and includes minimal order det
 test("payment creation reserves only the requested amount against an order balance", async () => {
   const prisma = basePrisma();
   let createArgs;
+  let auditCreateArgs;
   prisma.$transaction = async (callback, options) => {
     assert.deepEqual(options, { isolationLevel: "Serializable" });
     return callback({
@@ -414,7 +420,12 @@ test("payment creation reserves only the requested amount against an order balan
           createArgs = args;
           return { id: "payment-new", status: "PENDING", ...args.data };
         },
+        findFirst: async ({ where, include }) => ({
+          id: where.id, status: "PENDING", order: { id: "order-a" },
+          statusHistory: [{ newStatus: "PENDING" }],
+        }),
       },
+      paymentStatusHistory: { create: async (args) => { auditCreateArgs = args; return args.data; } },
     });
   };
   const app = createApiServer({ prisma, botToken: token });
@@ -427,6 +438,10 @@ test("payment creation reserves only the requested amount against an order balan
   assert.deepEqual(createArgs.data, {
     businessId: "tenant-one", orderId: "order-a", method: "KHQR",
     amount: "5.00", currency: "KHR", providerReference: "KHQR-123", status: "PENDING",
+  });
+  assert.deepEqual(auditCreateArgs.data, {
+    businessId: "tenant-one", paymentId: "payment-new",
+    previousStatus: null, newStatus: "PENDING", changedByUserId: "user-one",
   });
   await app.close();
 });
@@ -485,6 +500,7 @@ test("payment verification is tenant-scoped, role-controlled and prevents over-s
   const prisma = basePrisma();
   let updateArgs;
   let findArgs;
+  let auditCreateArgs;
   prisma.payment = {
     findFirst: async ({ where }) => {
       assert.deepEqual(where, { id: "payment-a", businessId: "tenant-one" });
@@ -505,9 +521,10 @@ test("payment verification is tenant-scoped, role-controlled and prevents over-s
         updateMany: async (args) => { updateArgs = args; return { count: 1 }; },
         findFirst: async (args) => {
           findArgs = args;
-          return { id: "payment-a", status: "VERIFIED", verifiedAt: new Date(), settledAt: new Date() };
+          return { id: "payment-a", status: "VERIFIED", verifiedAt: new Date(), settledAt: new Date(), statusHistory: [] };
         },
       },
+      paymentStatusHistory: { create: async (args) => { auditCreateArgs = args; return args.data; } },
     });
   };
   const app = createApiServer({ prisma, botToken: token });
@@ -522,6 +539,10 @@ test("payment verification is tenant-scoped, role-controlled and prevents over-s
   assert.ok(updateArgs.data.verifiedAt instanceof Date);
   assert.ok(updateArgs.data.settledAt instanceof Date);
   assert.deepEqual(findArgs.where, { id: "payment-a", businessId: "tenant-one" });
+  assert.deepEqual(auditCreateArgs.data, {
+    businessId: "tenant-one", paymentId: "payment-a",
+    previousStatus: "PENDING", newStatus: "VERIFIED", changedByUserId: "user-one",
+  });
   await app.close();
 
   const overpay = basePrisma();
