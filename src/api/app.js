@@ -13,8 +13,8 @@ const CRM_RECENCY_DAYS = 30;
 
 const IMAGE_UPLOAD_MAX_BYTES = 8 * 1024 * 1024;
 const IMAGE_CONTENT_TYPES = ["image/jpeg", "image/png", "image/webp"];
-const bookingDateSchema = z.string().regex(/^\\d{4}-\\d{2}-\\d{2}$/);
-const bookingTimeSchema = z.string().regex(/^(?:[01]\\d|2[0-3]):[0-5]\\d$/);
+const bookingDateSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
+const bookingTimeSchema = z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/);
 const defaultWeeklyAvailability = Object.freeze([
   { weekday: 0, openTime: "09:00", closeTime: "17:00", isClosed: true },
   { weekday: 1, openTime: "09:00", closeTime: "17:00", isClosed: false },
@@ -1984,7 +1984,9 @@ export function createApiServer({
     if (typeof productLimit === "number" && typeof prisma.product.count === "function" && await prisma.product.count({ where: { businessId: context.businessId } }) >= productLimit) {
       return sendError(reply, 402, "plan_limit_reached", { limit: "products", value: productLimit, action: "upgrade_plan" });
     }
-    const business = await prisma.business.findFirst({ where: { id: context.businessId }, select: { type: true } });
+    const business = typeof prisma.business?.findFirst === "function"
+      ? await prisma.business.findFirst({ where: { id: context.businessId }, select: { type: true } })
+      : null;
     const durationMinutes = body.durationMinutes ?? (["SERVICE", "CLINIC"].includes(business?.type) ? 30 : null);
     return reply.code(201).send(await prisma.product.create({
       data: { ...body, durationMinutes, businessId: context.businessId, price: body.price.toFixed(2) },
