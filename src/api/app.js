@@ -274,9 +274,12 @@ export function createApiServer({ prisma, botToken, getTelegramStatus = () => "s
           orderNumber, subtotal: subtotal.toFixed(2), discount: "0.00", total: subtotal.toFixed(2),
           items: {
             create: items.map(({ productId, productName, quantity, unitPrice, lineTotal }) => ({
-              businessId: context.businessId,
-              productId,
               productName, quantity, unitPrice, lineTotal,
+              product: {
+                connect: {
+                  businessId_id: { businessId: context.businessId, id: productId },
+                },
+              },
             })),
           },
         }, include: { items: true },
