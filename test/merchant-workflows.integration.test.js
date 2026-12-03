@@ -806,7 +806,7 @@ test("merchant onboarding and tenant workflows persist safely in PostgreSQL", as
       payload: { serviceName: "Not allowed", startsAt: new Date(Date.now() + 86400000).toISOString() },
     });
     assert.equal(nonClinicBooking.statusCode, 403);
-    assert.equal(nonClinicBooking.json().error, "clinic_booking_only");
+    assert.equal(nonClinicBooking.json().error, "booking_not_available_for_business_type");
 
     const unauthorizedTenant = await app.inject({
       method: "GET", url: `/api/v1/businesses/${businessB.businessId}/profile`, headers: ownerHeaders,
