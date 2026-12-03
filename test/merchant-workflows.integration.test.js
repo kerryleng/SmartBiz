@@ -125,7 +125,7 @@ test("merchant onboarding and tenant workflows persist safely in PostgreSQL", as
     assert.equal(linkRecord.usedAt, null);
     await prisma.customer.update({
       where: { businessId_id: { businessId: businessA.businessId, id: customer.id } },
-      data: { telegramId: BigInt(ownerId + 9000) },
+      data: { telegramId: BigInt(ownerId + 9100) },
     });
 
     const campaignResponse = await app.inject({
@@ -165,7 +165,7 @@ test("merchant onboarding and tenant workflows persist safely in PostgreSQL", as
     assert.equal(sendCampaign.json().failedCount, 0);
     assert.equal(sendCampaign.json().skippedCount, 0);
     assert.equal(sentTelegramMessages.length, 1);
-    assert.equal(sentTelegramMessages[0].chatId, ownerId + 9000);
+    assert.equal(sentTelegramMessages[0].chatId, ownerId + 9100);
     assert.match(sentTelegramMessages[0].message, /Thanks for shopping with us!/);
     const offerButton = sentTelegramMessages[0].extra.reply_markup.inline_keyboard[0][0];
     assert.equal(offerButton.text, "View this offer");
@@ -626,7 +626,7 @@ test("merchant onboarding and tenant workflows persist safely in PostgreSQL", as
       data: {
         businessId: businessA.businessId, displayName: "Lapsed Customer",
         marketingOptIn: true, marketingConsentUpdatedAt: new Date(),
-        telegramId: BigInt(ownerId + 9000),
+        telegramId: BigInt(ownerId + 9100),
       },
     });
     await prisma.order.create({
@@ -671,7 +671,7 @@ test("merchant onboarding and tenant workflows persist safely in PostgreSQL", as
     assert.equal(retentionRun.json().eligibleCount, 1);
     assert.equal(retentionRun.json().sentCount, 1);
     assert.equal(sentTelegramMessages.length, 2);
-    assert.equal(sentTelegramMessages[1].chatId, ownerId + 9000);
+    assert.equal(sentTelegramMessages[1].chatId, ownerId + 9100);
     assert.match(sentTelegramMessages[1].message, /Hi Lapsed Customer, we miss you at Integration Restaurant/);
     assert.match(sentTelegramMessages[1].message, /10% off/);
     const retentionButton = sentTelegramMessages[1].extra.reply_markup.inline_keyboard[0][0];
