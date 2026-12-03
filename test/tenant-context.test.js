@@ -22,6 +22,7 @@ function mockPrisma(result) {
 test("resolves only an active membership for the requested Telegram user and business", async () => {
   const prisma = mockPrisma({
     businessId: "business-a",
+    userId: "user-a",
     role: "MANAGER",
     business: { id: "business-a", isActive: true },
   });
@@ -30,7 +31,7 @@ test("resolves only an active membership for the requested Telegram user and bus
     prisma, telegramId: "123456", businessId: "business-a",
   });
 
-  assert.deepEqual(context, { businessId: "business-a", role: "MANAGER" });
+  assert.deepEqual(context, { businessId: "business-a", userId: "user-a", role: "MANAGER" });
   assert.deepEqual(prisma.calls[0].where, {
     businessId: "business-a",
     isActive: true,
