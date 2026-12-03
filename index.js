@@ -82,8 +82,9 @@ const app = createApiServer({
   botToken: BOT_TOKEN,
   getTelegramStatus: () => botStarted ? "running" : (bot ? "starting" : "disabled"),
   getTelegramBotUsername: () => telegramBotUsername,
+  trackingBaseUrl: WEB_APP_URL ? new URL(WEB_APP_URL).origin : null,
   sendTelegramMessage: bot
-    ? (chatId, text) => bot.telegram.sendMessage(chatId, text)
+    ? (chatId, text, extra) => bot.telegram.sendMessage(chatId, text, extra)
     : null,
 });
 

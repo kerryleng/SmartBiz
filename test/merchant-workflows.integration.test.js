@@ -34,8 +34,9 @@ test("merchant onboarding and tenant workflows persist safely in PostgreSQL", as
     botToken: token,
     getTelegramStatus: () => "running",
     getTelegramBotUsername: () => "SmartBizIntegrationBot",
-    sendTelegramMessage: async (chatId, message) => {
-      sentTelegramMessages.push({ chatId, message });
+    trackingBaseUrl: "https://smartbiz-staging.onrender.com",
+    sendTelegramMessage: async (chatId, message, extra) => {
+      sentTelegramMessages.push({ chatId, message, extra });
       return { message_id: 7001 + sentTelegramMessages.length };
     },
   });
@@ -153,6 +154,19 @@ test("merchant onboarding and tenant workflows persist safely in PostgreSQL", as
     assert.equal(sentTelegramMessages.length, 1);
     assert.equal(sentTelegramMessages[0].chatId, ownerId + 9000);
     assert.match(sentTelegramMessages[0].message, /Thanks for shopping with us!/);
+    const offerButton = sentTelegramMessages[0].extra.reply_markup.inline_keyboard[0][0];
+    assert.equal(offerButton.text, "View this offer");
+    const offerPath = new URL(offerButton.url).pathname;
+    assert.match(offerPath, /^\/c\/[A-Za-z0-9_-]{32}$/);
+    const offerView = await app.inject({ method: "GET", url: offerPath });
+    assert.equal(offerView.statusCode, 200, offerView.body);
+    assert.match(offerView.body, /Free coffee on your next visit/);
+    const clickRecord = await prisma.campaignAttribution.findFirst({
+      where: { businessId: businessA.businessId, campaignId },
+    });
+    assert.ok(clickRecord.clickedAt instanceof Date);
+    assert.equal(clickRecord.clickCount, 1);
+
     const duplicateCampaignSend = await app.inject({
       method: "POST",
       url: `/api/v1/businesses/${businessA.businessId}/marketing/campaigns/${campaignId}/send`,
@@ -195,6 +209,7 @@ test("merchant onboarding and tenant workflows persist safely in PostgreSQL", as
     assert.equal(createdOrderHistory[0].previousStatus, null);
     assert.equal(createdOrderHistory[0].newStatus, "PENDING");
 
+    let completedOrder;
     for (const status of ["CONFIRMED", "PREPARING", "READY", "COMPLETED"]) {
       const statusChange = await app.inject({
         method: "PATCH",
@@ -204,7 +219,23 @@ test("merchant onboarding and tenant workflows persist safely in PostgreSQL", as
       });
       assert.equal(statusChange.statusCode, 200, statusChange.body);
       assert.equal(statusChange.json().status, status);
+      if (status === "COMPLETED") completedOrder = statusChange.json();
     }
+    assert.ok(completedOrder.campaignAttributionId, "clicked campaign is assigned to the completed order");
+    const campaignPerformance = await app.inject({
+      method: "GET",
+      url: `/api/v1/businesses/${businessA.businessId}/marketing/campaigns/${campaignId}/performance`,
+      headers: ownerHeaders,
+    });
+    assert.equal(campaignPerformance.statusCode, 200, campaignPerformance.body);
+    assert.equal(campaignPerformance.json().uniqueClicks, 1);
+    assert.equal(campaignPerformance.json().clickCount, 1);
+    assert.equal(campaignPerformance.json().convertedCustomers, 1);
+    assert.equal(campaignPerformance.json().convertedOrders, 1);
+    assert.equal(campaignPerformance.json().conversionRate, 100);
+    assert.deepEqual(campaignPerformance.json().attributedRevenueByCurrency, [
+      { currency: "KHR", revenue: 5, orderCount: 1 },
+    ]);
     const fullOrderHistory = await prisma.orderStatusHistory.findMany({
       where: { businessId: businessA.businessId, orderId: orderResponse.json().id },
       orderBy: { createdAt: "asc" },
@@ -306,7 +337,15 @@ test("merchant onboarding and tenant workflows persist safely in PostgreSQL", as
     assert.equal(analytics.json().customers.firstTimeBuyers, 1);
     assert.equal(analytics.json().campaigns.campaignCount, 1);
     assert.equal(analytics.json().campaigns.sentCount, 1);
-    assert.equal(analytics.json().campaigns.revenueAttributionAvailable, false);
+    assert.equal(analytics.json().campaigns.uniqueClicks, 1);
+    assert.equal(analytics.json().campaigns.clickCount, 1);
+    assert.equal(analytics.json().campaigns.convertedCustomers, 1);
+    assert.equal(analytics.json().campaigns.convertedOrders, 1);
+    assert.equal(analytics.json().campaigns.conversionRate, 100);
+    assert.deepEqual(analytics.json().campaigns.attributedRevenueByCurrency, [
+      { currency: "KHR", revenue: 5, orderCount: 1 },
+    ]);
+    assert.equal(analytics.json().campaigns.revenueAttributionAvailable, true);
     assert.equal(analytics.json().loyalty.memberCount, 1);
     assert.equal(analytics.json().loyalty.activeMembers, 1);
     assert.equal(analytics.json().loyalty.outstandingPoints, 60);
@@ -507,11 +546,12 @@ test("merchant onboarding and tenant workflows persist safely in PostgreSQL", as
       // Remove dependent records in FK-safe order before deleting the tenant.
       await prisma.orderItem.deleteMany({ where: { businessId } });
       await prisma.payment.deleteMany({ where: { businessId } });
+      await prisma.order.deleteMany({ where: { businessId } });
+      await prisma.campaignAttribution.deleteMany({ where: { businessId } });
       await prisma.marketingCampaign.deleteMany({ where: { businessId } });
       await prisma.loyaltyTransaction.deleteMany({ where: { businessId } });
       await prisma.loyaltyAccount.deleteMany({ where: { businessId } });
       await prisma.booking.deleteMany({ where: { businessId } });
-      await prisma.order.deleteMany({ where: { businessId } });
       await prisma.inventoryMovement.deleteMany({ where: { businessId } });
       await prisma.inventoryItem.deleteMany({ where: { businessId } });
       await prisma.product.deleteMany({ where: { businessId } });

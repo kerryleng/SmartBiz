@@ -1090,12 +1090,69 @@ test("Telegram customer link requires prior consent and stores only a hashed sin
   await app.close();
 });
 
+test("campaign offer landing page records unique and repeat clicks without exposing customer data", async () => {
+  const prisma = basePrisma();
+  const tokenValue = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef";
+  let stored = {
+    id: "attribution-a",
+    businessId: "tenant-one",
+    clickedAt: null,
+    customer: { marketingOptIn: true },
+    campaign: {
+      name: "Weekend <script>alert(1)</script>",
+      message: "Visit us & enjoy <today>!",
+      promotionText: "10% off & more",
+      business: { name: "Kerry <Cafe>" },
+    },
+  };
+  const updates = [];
+  prisma.campaignAttribution = {
+    findFirst: async ({ where }) => {
+      assert.equal(where.tokenHash.length, 64);
+      assert.ok(where.tokenExpiresAt.gt instanceof Date);
+      assert.deepEqual(where.sentAt, { not: null });
+      return stored;
+    },
+    updateMany: async ({ where, data }) => {
+      updates.push({ where, data });
+      if (where.clickedAt === null) {
+        stored.clickedAt = data.clickedAt;
+        stored.attributionExpiresAt = data.attributionExpiresAt;
+      }
+      stored.clickCount = (stored.clickCount || 0) + data.clickCount.increment;
+      return { count: 1 };
+    },
+  };
+  const app = createApiServer({ prisma, botToken: token });
+  const url = `/c/${tokenValue}`;
+  const first = await app.inject({ method: "GET", url });
+  assert.equal(first.statusCode, 200);
+  assert.ok(first.headers["cache-control"].includes("no-store"));
+  assert.ok(first.body.includes("Weekend &lt;script&gt;alert(1)&lt;/script&gt;"));
+  assert.ok(first.body.includes("Visit us &amp; enjoy &lt;today&gt;!"));
+  assert.ok(first.body.includes("10% off &amp; more"));
+  assert.ok(first.body.includes("Kerry &lt;Cafe&gt;"));
+  assert.equal(first.body.includes("<script>"), false);
+  const firstClickTime = stored.clickedAt;
+  assert.ok(firstClickTime instanceof Date);
+  assert.equal(stored.clickCount, 1);
+  assert.equal(stored.attributionExpiresAt.getTime(), firstClickTime.getTime() + 7 * 86400000);
+
+  const second = await app.inject({ method: "GET", url });
+  assert.equal(second.statusCode, 200);
+  assert.equal(stored.clickCount, 2);
+  assert.equal(stored.clickedAt.getTime(), firstClickTime.getTime());
+  assert.equal(updates.length, 2);
+  await app.close();
+});
+
 test("Telegram campaign sends once to linked opted-in customers and skips revoked consent", async () => {
   const prisma = basePrisma();
   let deliveryCreated = false;
   let deliveryCreateData;
   let createdRecipients = [];
   const storedRecipients = [];
+  const storedAttributions = [];
   const telegramCalls = [];
   let deliverySummary;
   prisma.user = { findUnique: async () => ({ id: "user-one" }) };
@@ -1143,7 +1200,26 @@ test("Telegram campaign sends once to linked opted-in customers and skips revoke
           return { count: data.length };
         },
       },
+      campaignAttribution: {
+        createMany: async ({ data }) => {
+          data.forEach((row,index) => storedAttributions.push({
+            id: `attribution-${index+1}`, ...row, sentAt: null, clickedAt: null, clickCount: 0,
+          }));
+          return { count: data.length };
+        },
+      },
     });
+  };
+  prisma.campaignAttribution = {
+    updateMany: async ({ where, data }) => {
+      const found = storedAttributions.find((row) =>
+        row.businessId === where.businessId && row.campaignId === where.campaignId
+        && row.deliveryId === where.deliveryId && row.customerId === where.customerId
+        && row.sentAt === null);
+      if (!found) return { count: 0 };
+      Object.assign(found, data);
+      return { count: 1 };
+    },
   };
   prisma.campaignDeliveryRecipient = {
     findMany: async ({ where }) => storedRecipients.filter((row) => row.status === where.status),
@@ -1170,8 +1246,9 @@ test("Telegram campaign sends once to linked opted-in customers and skips revoke
     prisma,
     botToken: token,
     getTelegramStatus: () => "running",
-    sendTelegramMessage: async (chatId, message) => {
-      telegramCalls.push({ chatId, message });
+    trackingBaseUrl: "https://smartbiz.example",
+    sendTelegramMessage: async (chatId, message, extra) => {
+      telegramCalls.push({ chatId, message, extra });
       return { message_id: 901 };
     },
   });
@@ -1184,10 +1261,15 @@ test("Telegram campaign sends once to linked opted-in customers and skips revoke
   assert.equal(response.statusCode, 200, response.body);
   assert.equal(deliveryCreateData.audienceCount, 2);
   assert.equal(createdRecipients.length, 2);
-  assert.deepEqual(telegramCalls, [{
-    chatId: 111111111,
-    message: "Weekend offer\n\nVisit us this weekend!\n\nFree drink with lunch\n\n— Kerry Cafe",
-  }]);
+  assert.equal(telegramCalls.length, 1);
+  assert.equal(telegramCalls[0].chatId, 111111111);
+  assert.equal(telegramCalls[0].message, "Weekend offer\n\nVisit us this weekend!\n\nFree drink with lunch\n\n— Kerry Cafe");
+  const trackingButton = telegramCalls[0].extra.reply_markup.inline_keyboard[0][0];
+  assert.equal(trackingButton.text, "View this offer");
+  assert.match(trackingButton.url, /^https:\/\/smartbiz\.example\/c\/[A-Za-z0-9_-]{32}$/);
+  assert.match(storedAttributions[0].tokenHash, /^[a-f0-9]{64}$/);
+  assert.equal(storedAttributions[0].token, undefined);
+  assert.ok(storedAttributions[0].sentAt instanceof Date);
   assert.equal(response.json().status, "PARTIAL");
   assert.equal(response.json().sentCount, 1);
   assert.equal(response.json().failedCount, 0);
@@ -1225,6 +1307,27 @@ test("Telegram campaign send is unavailable when bot delivery is disabled", asyn
 });
 
 
+test("campaign sending is blocked when the public tracking origin is not configured", async () => {
+  const prisma = basePrisma();
+  let sendCalled = false;
+  const app = createApiServer({
+    prisma,
+    botToken: token,
+    getTelegramStatus: () => "running",
+    sendTelegramMessage: async () => { sendCalled = true; },
+  });
+  const response = await app.inject({
+    method: "POST",
+    url: "/api/v1/businesses/tenant-one/marketing/campaigns/campaign-a/send",
+    headers,
+    payload: {},
+  });
+  assert.equal(response.statusCode, 503);
+  assert.equal(response.json().error, "campaign_tracking_not_configured");
+  assert.equal(sendCalled, false);
+  await app.close();
+});
+
 test("analytics aggregates completed revenue, repeat buyers, campaigns and loyalty by reporting period", async () => {
   const prisma = basePrisma("STAFF");
   const now = Date.now();
@@ -1234,6 +1337,9 @@ test("analytics aggregates completed revenue, repeat buyers, campaigns and loyal
   prisma.order = {
     groupBy: async (args) => {
       groupedQueries.push(args);
+      if (args.by.join(",") === "currency" && args.where.campaignAttribution) {
+        return [{ currency: "USD", _sum: { total: "30.00" }, _count: { _all: 2 } }];
+      }
       if (args.by.join(",") === "currency") {
         return args.where.createdAt.lt
           ? [{ currency: "USD", _sum: { total: "80.00" }, _count: { _all: 1 } }]
@@ -1277,6 +1383,18 @@ test("analytics aggregates completed revenue, repeat buyers, campaigns and loyal
       _sum: { audienceCount: 20, sentCount: 16, failedCount: 2, skippedCount: 2 },
     };
   } };
+  prisma.campaignAttribution = {
+    aggregate: async ({ where }) => {
+      assert.equal(where.businessId, "tenant-one");
+      assert.ok(where.clickedAt.gte instanceof Date);
+      return { _count: { _all: 8 }, _sum: { clickCount: 12 } };
+    },
+    count: async ({ where }) => {
+      assert.equal(where.businessId, "tenant-one");
+      assert.ok(where.orders.some);
+      return 2;
+    },
+  };
   prisma.loyaltyAccount = { aggregate: async ({ where }) => {
     assert.deepEqual(where, { businessId: "tenant-one" });
     return { _count: { _all: 4 }, _sum: { balance: 150 } };
@@ -1336,14 +1454,16 @@ test("analytics aggregates completed revenue, repeat buyers, campaigns and loyal
   ]);
   assert.deepEqual(data.campaigns, {
     campaignCount: 2, audienceCount: 20, sentCount: 16, failedCount: 2, skippedCount: 2,
-    deliveryRate: 80, revenueAttributionAvailable: false,
-    revenueAttributionNote: "Campaign delivery is tracked, but clicks and resulting orders are not yet linked to campaigns.",
+    deliveryRate: 80, uniqueClicks: 8, clickCount: 12, convertedCustomers: 2,
+    convertedOrders: 2, conversionRate: 25,
+    attributedRevenueByCurrency: [{ currency: "USD", revenue: 30, orderCount: 2 }],
+    revenueAttributionAvailable: true, attributionWindowDays: 7, attributionModel: "LAST_CLICK",
   });
   assert.deepEqual(data.loyalty, {
     memberCount: 4, activeMembers: 3, outstandingPoints: 150,
     pointsEarned: 100, pointsRedeemed: 30, pointsAdjustedNet: 5, transactions: 4,
   });
-  assert.equal(groupedQueries.length, 5);
+  assert.equal(groupedQueries.length, 6);
   assert.ok(groupedQueries.every((query) => query.where.businessId === "tenant-one"));
   await app.close();
 });
@@ -1354,6 +1474,10 @@ test("analytics validates reporting periods and remains readable to staff", asyn
   prisma.order = { groupBy: async () => { queried = true; return []; } };
   prisma.customer = { count: async () => 0 };
   prisma.marketingCampaignDelivery = { aggregate: async () => ({ _count: { _all: 0 }, _sum: {} }) };
+  prisma.campaignAttribution = {
+    aggregate: async () => ({ _count: { _all: 0 }, _sum: { clickCount: 0 } }),
+    count: async () => 0,
+  };
   prisma.loyaltyAccount = { aggregate: async () => ({ _count: { _all: 0 }, _sum: {} }) };
   prisma.loyaltyTransaction = { groupBy: async () => [] };
   const app = createApiServer({ prisma, botToken: token });
@@ -1371,6 +1495,6 @@ test("analytics validates reporting periods and remains readable to staff", asyn
   });
   assert.equal(allowed.statusCode, 200, allowed.body);
   assert.equal(allowed.json().periodDays, 90);
-  assert.equal(allowed.json().campaigns.revenueAttributionAvailable, false);
+  assert.equal(allowed.json().campaigns.revenueAttributionAvailable, true);
   await app.close();
 });
