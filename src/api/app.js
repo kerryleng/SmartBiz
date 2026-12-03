@@ -881,6 +881,12 @@ export function createApiServer({
       where: { businessId: context.businessId },
       include: {
         items: true,
+        offerRedemption: {
+          select: {
+            status: true, discountAmount: true, currency: true,
+            campaign: { select: { name: true } },
+          },
+        },
         statusHistory: {
           take: 10,
           orderBy: { createdAt: "desc" },
