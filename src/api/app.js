@@ -1,6 +1,6 @@
 import Fastify from "fastify";
 import { readFile } from "node:fs/promises";
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 import { verifyTelegramInitData, TelegramAuthError } from "../auth/telegram-init-data.js";
 import { resolveTenantContext, requireTenantRole, TenantAccessError } from "../auth/tenant-context.js";
@@ -99,6 +99,34 @@ function sendError(reply, status, error, details) {
   return reply.code(status).send({ error, ...(details ? { details } : {}) });
 }
 
+function requiredFeatureForRoute(request) {
+  const path = request.routeOptions?.url || request.url?.split("?")[0] || "";
+  if (/\/retention-automation(?:\/|$)/.test(path)) return "retention_automation";
+  if (/\/analytics(?:\/|$)/.test(path)) return "analytics";
+  if (/\/marketing(?:\/|$)/.test(path)) return "marketing_campaigns";
+  if (/\/loyalty(?:\/|$)/.test(path)) return "loyalty";
+  if (/\/crm(?:\/|$)/.test(path)) return "crm";
+  return null;
+}
+
+function addBillingPeriod(start, interval) {
+  const next = new Date(start);
+  const day = next.getUTCDate();
+  next.setUTCDate(1);
+  if (interval === "ANNUAL") next.setUTCFullYear(next.getUTCFullYear() + 1);
+  else next.setUTCMonth(next.getUTCMonth() + 1);
+  const lastDay = new Date(Date.UTC(next.getUTCFullYear(), next.getUTCMonth() + 1, 0)).getUTCDate();
+  next.setUTCDate(Math.min(day, lastDay));
+  return next;
+}
+
+function sameSecret(left, right) {
+  if (typeof left !== "string" || typeof right !== "string" || !left || !right) return false;
+  const a = Buffer.from(left);
+  const b = Buffer.from(right);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
 export function createApiServer({
   prisma,
   botToken,
@@ -107,6 +135,8 @@ export function createApiServer({
   sendTelegramMessage = null,
   trackingBaseUrl = null,
   runRetentionAutomation = null,
+  billingAdminToken = null,
+  billingPaymentInstructions = null,
 }) {
   const app = Fastify({ logger: { level: "error" }, bodyLimit: 1024 * 1024 });
   let publicTrackingOrigin = null;
@@ -168,6 +198,12 @@ export function createApiServer({
       }
       const entitlements = entitlementsSchema.parse(subscription.plan.entitlements);
       context = Object.freeze({ ...context, subscription, entitlements });
+      const requiredFeature = requiredFeatureForRoute(request);
+      if (requiredFeature && !entitlements.featureFlags.includes(requiredFeature)) {
+        return sendError(reply, 402, "feature_not_in_plan", {
+          feature: requiredFeature, planCode: subscription.plan.code, action: "upgrade_plan",
+        });
+      }
       try {
         return await handler({ request, reply, context, identity });
       } catch (error) {
@@ -186,6 +222,31 @@ export function createApiServer({
         if (error?.code === "OFFER_CURRENCY_MISMATCH") return sendError(reply, 409, "offer_currency_mismatch");
         if (error?.code === "OFFER_INVALID_VALUE") return sendError(reply, 409, "offer_invalid_discount");
         return sendError(reply, 500, "internal_error");
+      }
+    };
+  }
+
+  function billingTenantRoute(allowedRoles, handler) {
+    return async (request, reply) => {
+      let identity;
+      try { identity = await identityFromRequest(request); }
+      catch { return sendError(reply, 401, "unauthorized"); }
+      const businessId = parse(idSchema, request.params.businessId);
+      if (!businessId) return sendError(reply, 400, "invalid_business_id");
+      let context;
+      try {
+        context = await resolveTenantContext({ prisma, telegramId: identity.telegramId, businessId });
+        requireTenantRole(context, allowedRoles);
+      } catch (error) {
+        if (error instanceof TenantAccessError) return sendError(reply, 403, "business_access_denied");
+        request.log.error({ err: error }, "Billing tenant authorization failed");
+        return sendError(reply, 503, "service_unavailable");
+      }
+      try { return await handler({ request, reply, context, identity }); }
+      catch (error) {
+        request.log.error({ err: error }, "Subscription billing request failed");
+        if (error?.code === "P2034") return sendError(reply, 409, "concurrent_update_retry");
+        return sendError(reply, 500, "billing_request_failed");
       }
     };
   }
@@ -419,6 +480,189 @@ export function createApiServer({
     earlyAdopter: context.subscription.earlyAdopter,
   })));
 
+
+  // Billing routes use a separate tenant guard so expired merchants can renew.
+  app.get("/api/v1/businesses/:businessId/subscription/billing",
+    billingTenantRoute(roles.read, async ({ context }) => {
+      const now = new Date();
+      await prisma.subscriptionInvoice.updateMany({
+        where: { businessId: context.businessId, status: "PENDING", expiresAt: { lte: now } },
+        data: { status: "EXPIRED" },
+      });
+      const [subscription, plans, invoices, paidEarlyAdopters, pendingEarlyAdopters] = await Promise.all([
+        prisma.subscription.findUnique({ where: { businessId: context.businessId }, include: { plan: true } }),
+        prisma.plan.findMany({ where: { isActive: true }, orderBy: { monthlyPrice: "asc" } }),
+        prisma.subscriptionInvoice.findMany({
+          where: { businessId: context.businessId },
+          include: { plan: { select: { code: true, name: true } } },
+          orderBy: { createdAt: "desc" }, take: 10,
+        }),
+        prisma.subscription.count({ where: { earlyAdopter: true } }),
+        prisma.subscriptionInvoice.count({ where: { earlyAdopter: true, status: "PENDING", expiresAt: { gt: now } } }),
+      ]);
+      return {
+        subscription: subscription ? {
+          status: subscription.status, planCode: subscription.plan.code, planName: subscription.plan.name,
+          billingInterval: subscription.billingInterval, priceAtSignup: subscription.priceAtSignup,
+          currency: subscription.currency, currentPeriodStart: subscription.currentPeriodStart,
+          currentPeriodEnd: subscription.currentPeriodEnd, cancelAtPeriodEnd: subscription.cancelAtPeriodEnd,
+          earlyAdopter: subscription.earlyAdopter,
+        } : null,
+        plans: plans.map((plan) => ({
+          code: plan.code, name: plan.name, monthlyPrice: plan.monthlyPrice, annualPrice: plan.annualPrice,
+        })),
+        invoices,
+        earlyAdopterOffer: {
+          available: paidEarlyAdopters + pendingEarlyAdopters < 100,
+          remaining: Math.max(0, 100 - paidEarlyAdopters - pendingEarlyAdopters),
+          monthlyProPrice: "5.00",
+          protection: "The USD 5 monthly Pro price is retained while the subscription remains continuously active.",
+        },
+        paymentInstructions: typeof billingPaymentInstructions === "string" && billingPaymentInstructions.trim()
+          ? billingPaymentInstructions.trim() : null,
+      };
+    })
+  );
+
+  app.post("/api/v1/businesses/:businessId/subscription/invoices",
+    billingTenantRoute(roles.admin, async ({ request, context, reply }) => {
+      const body = parse(z.object({
+        planCode: z.enum(["PRO", "PRO_PLUS"]),
+        billingInterval: z.enum(["MONTHLY", "ANNUAL"]),
+      }).strict(), request.body);
+      if (!body) return sendError(reply, 400, "invalid_request");
+      const now = new Date();
+      const result = await prisma.$transaction(async (tx) => {
+        await tx.subscriptionInvoice.updateMany({
+          where: { businessId: context.businessId, status: "PENDING", expiresAt: { lte: now } },
+          data: { status: "EXPIRED" },
+        });
+        const openInvoice = await tx.subscriptionInvoice.findFirst({
+          where: { businessId: context.businessId, status: "PENDING", expiresAt: { gt: now } },
+          select: { id: true },
+        });
+        if (openInvoice) return { conflict: true };
+        const plan = await tx.plan.findFirst({ where: { code: body.planCode, isActive: true } });
+        if (!plan) return { unavailable: true };
+        const current = await tx.subscription.findUnique({
+          where: { businessId: context.businessId }, include: { plan: { select: { code: true } } },
+        });
+        const ongoingEarlyAdopter = current?.earlyAdopter === true && current.plan?.code === "PRO"
+          && body.planCode === "PRO" && body.billingInterval === "MONTHLY"
+          && current.status === "ACTIVE" && !current.cancelAtPeriodEnd
+          && (!current.currentPeriodEnd || current.currentPeriodEnd > now)
+          && current.priceAtSignup !== null;
+        let earlyAdopter = ongoingEarlyAdopter;
+        let amount = ongoingEarlyAdopter ? Number(current.priceAtSignup)
+          : Number(body.billingInterval === "MONTHLY" ? plan.monthlyPrice : plan.annualPrice);
+        if (!ongoingEarlyAdopter && body.planCode === "PRO" && body.billingInterval === "MONTHLY") {
+          const paidCount = await tx.subscription.count({ where: { earlyAdopter: true } });
+          const reservedCount = await tx.subscriptionInvoice.count({
+            where: { earlyAdopter: true, status: "PENDING", expiresAt: { gt: now } },
+          });
+          if (paidCount + reservedCount < 100) { earlyAdopter = true; amount = 5; }
+        }
+        const invoice = await tx.subscriptionInvoice.create({
+          data: {
+            businessId: context.businessId, subscriptionId: current.id, planId: plan.id,
+            invoiceNumber: "SB-" + now.toISOString().slice(0, 10).replaceAll("-", "") + "-" + randomBytes(3).toString("hex").toUpperCase(),
+            amount: amount.toFixed(2), currency: "USD", billingInterval: body.billingInterval,
+            earlyAdopter, status: "PENDING", expiresAt: new Date(now.getTime() + 48 * 60 * 60 * 1000),
+          },
+        });
+        return { invoice };
+      }, { isolationLevel: "Serializable" });
+      if (result.conflict) return sendError(reply, 409, "pending_subscription_invoice_exists");
+      if (result.unavailable) return sendError(reply, 404, "plan_not_available");
+      return reply.code(201).send({
+        ...result.invoice,
+        paymentInstructions: typeof billingPaymentInstructions === "string" && billingPaymentInstructions.trim()
+          ? billingPaymentInstructions.trim() : null,
+        note: "This is a payment request. Paid access activates only after SmartBiz verifies the transfer.",
+      });
+    })
+  );
+
+  app.put("/api/v1/businesses/:businessId/subscription/invoices/:invoiceId/payment-reference",
+    billingTenantRoute(roles.admin, async ({ request, context, reply }) => {
+      const invoiceId = parse(idSchema, request.params.invoiceId);
+      const body = parse(z.object({ paymentReference: z.string().trim().min(3).max(160) }).strict(), request.body);
+      if (!invoiceId || !body) return sendError(reply, 400, "invalid_request");
+      const changed = await prisma.subscriptionInvoice.updateMany({
+        where: { id: invoiceId, businessId: context.businessId, status: "PENDING", expiresAt: { gt: new Date() } },
+        data: { paymentReference: body.paymentReference },
+      });
+      if (changed.count !== 1) return sendError(reply, 409, "invoice_not_pending_or_expired");
+      return { invoiceId, paymentReference: body.paymentReference, status: "PENDING", verificationRequired: true };
+    })
+  );
+
+  app.post("/api/v1/businesses/:businessId/subscription/cancel",
+    billingTenantRoute(roles.admin, async ({ context, reply }) => {
+      const changed = await prisma.subscription.updateMany({
+        where: { businessId: context.businessId, status: { in: ["ACTIVE", "TRIALING"] }, currentPeriodEnd: { gt: new Date() } },
+        data: { cancelAtPeriodEnd: true },
+      });
+      if (changed.count !== 1) return sendError(reply, 409, "subscription_not_active_or_period_ended");
+      return { cancelAtPeriodEnd: true };
+    })
+  );
+
+  app.post("/api/v1/businesses/:businessId/subscription/resume",
+    billingTenantRoute(roles.admin, async ({ context, reply }) => {
+      const changed = await prisma.subscription.updateMany({
+        where: { businessId: context.businessId, status: { in: ["ACTIVE", "TRIALING"] }, cancelAtPeriodEnd: true },
+        data: { cancelAtPeriodEnd: false },
+      });
+      if (changed.count !== 1) return sendError(reply, 409, "subscription_not_scheduled_for_cancellation");
+      return { cancelAtPeriodEnd: false };
+    })
+  );
+
+  // A platform operator verifies the bank/KHQR transfer outside SmartBiz before calling this route.
+  app.post("/api/v1/platform/subscription-invoices/:invoiceId/verify", async (request, reply) => {
+    if (!billingAdminToken) return sendError(reply, 503, "billing_verification_not_configured");
+    const supplied = request.headers["x-smartbiz-billing-admin-key"];
+    if (!sameSecret(typeof supplied === "string" ? supplied : "", billingAdminToken)) return sendError(reply, 401, "unauthorized");
+    const invoiceId = parse(idSchema, request.params.invoiceId);
+    const body = parse(z.object({ paymentReference: z.string().trim().min(3).max(160) }).strict(), request.body);
+    if (!invoiceId || !body) return sendError(reply, 400, "invalid_request");
+    const now = new Date();
+    const result = await prisma.$transaction(async (tx) => {
+      const invoice = await tx.subscriptionInvoice.findUnique({
+        where: { id: invoiceId }, include: { plan: { select: { code: true } } },
+      });
+      if (!invoice) return { error: "invoice_not_found" };
+      if (invoice.status === "PAID") return { invoiceNumber: invoice.invoiceNumber, alreadyPaid: true };
+      if (invoice.status !== "PENDING" || invoice.expiresAt <= now) return { error: "invoice_not_pending_or_expired" };
+      if (!invoice.paymentReference || invoice.paymentReference !== body.paymentReference) return { error: "payment_reference_mismatch" };
+      const claimed = await tx.subscriptionInvoice.updateMany({
+        where: { id: invoice.id, status: "PENDING", paymentReference: body.paymentReference, expiresAt: { gt: now } },
+        data: { status: "PAID", paidAt: now, verifiedAt: now, verifiedBy: "platform-billing-admin" },
+      });
+      if (claimed.count !== 1) return { error: "invoice_verification_conflict" };
+      const current = await tx.subscription.findUnique({
+        where: { businessId: invoice.businessId }, include: { plan: { select: { code: true } } },
+      });
+      const retainEarlyAdopter = invoice.earlyAdopter || (
+        current?.earlyAdopter === true && current.plan?.code === "PRO" && invoice.plan.code === "PRO"
+        && invoice.billingInterval === "MONTHLY" && current.priceAtSignup !== null
+      );
+      await tx.subscription.update({
+        where: { businessId: invoice.businessId },
+        data: {
+          planId: invoice.planId, status: "ACTIVE", billingInterval: invoice.billingInterval,
+          priceAtSignup: invoice.amount, currency: invoice.currency,
+          currentPeriodStart: now, currentPeriodEnd: addBillingPeriod(now, invoice.billingInterval),
+          cancelAtPeriodEnd: false, earlyAdopter: retainEarlyAdopter,
+        },
+      });
+      return { invoiceNumber: invoice.invoiceNumber, activated: true };
+    }, { isolationLevel: "Serializable" });
+    if (result.error === "invoice_not_found") return sendError(reply, 404, result.error);
+    if (result.error) return sendError(reply, 409, result.error);
+    return { status: "PAID", activated: result.activated === true, invoiceNumber: result.invoiceNumber };
+  });
   app.get("/api/v1/businesses/:businessId/dashboard/summary", tenantRoute(roles.read, async ({ context }) => {
     const businessId = context.businessId;
     const [productCount, customerCount, orderCount, completedOrders, inventory] = await Promise.all([
@@ -714,6 +958,10 @@ export function createApiServer({
       trackInventory: z.boolean().default(false),
     }).strict(), request.body);
     if (!body) return sendError(reply, 400, "invalid_request");
+    const productLimit = context.entitlements.limits.products;
+    if (typeof productLimit === "number" && await prisma.product.count({ where: { businessId: context.businessId } }) >= productLimit) {
+      return sendError(reply, 402, "plan_limit_reached", { limit: "products", value: productLimit, action: "upgrade_plan" });
+    }
     return reply.code(201).send(await prisma.product.create({
       data: { ...body, businessId: context.businessId, price: body.price.toFixed(2) },
     }));
@@ -992,6 +1240,10 @@ export function createApiServer({
       marketingOptIn: z.boolean().optional(),
     }).strict(), request.body);
     if (!body || !Object.keys(body).length) return sendError(reply, 400, "invalid_request");
+    const customerLimit = context.entitlements.limits.customers;
+    if (typeof customerLimit === "number" && await prisma.customer.count({ where: { businessId: context.businessId } }) >= customerLimit) {
+      return sendError(reply, 402, "plan_limit_reached", { limit: "customers", value: customerLimit, action: "upgrade_plan" });
+    }
     const marketingOptIn = body.marketingOptIn === true;
     return reply.code(201).send(await prisma.customer.create({
       data: {
@@ -1464,6 +1716,18 @@ export function createApiServer({
         return true;
       }), request.body);
       if (!body) return sendError(reply, 400, "invalid_request");
+      const campaignLimit = context.entitlements.limits.campaignsPerMonth;
+      if (typeof campaignLimit === "number") {
+        const monthStart = new Date();
+        monthStart.setUTCDate(1);
+        monthStart.setUTCHours(0, 0, 0, 0);
+        const createdThisMonth = await prisma.marketingCampaign.count({
+          where: { businessId: context.businessId, createdAt: { gte: monthStart } },
+        });
+        if (createdThisMonth >= campaignLimit) {
+          return sendError(reply, 402, "plan_limit_reached", { limit: "campaignsPerMonth", value: campaignLimit, action: "upgrade_plan" });
+        }
+      }
       if (body.offerValidUntil) {
         const expiry = new Date(`${body.offerValidUntil}T23:59:59.999Z`);
         if (expiry.getTime() <= Date.now()) return sendError(reply, 400, "offer_expiry_must_be_future");
