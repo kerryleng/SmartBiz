@@ -66,9 +66,10 @@ export function createCustomerRetentionRunner({
           id: automationId,
           businessId,
           enabled: true,
-          nextRunAt: current.nextRunAt,
+          nextRunAt: force
+            ? current.nextRunAt
+            : { equals: current.nextRunAt, lte: now },
           lastRunAt: current.lastRunAt,
-          ...(!force ? { nextRunAt: { lte: now } } : {}),
         },
         data: { nextRunAt, lastRunAt: now },
       });
