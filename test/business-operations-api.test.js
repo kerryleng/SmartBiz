@@ -1260,6 +1260,9 @@ test("analytics aggregates completed revenue, repeat buyers, campaigns and loyal
   prisma.order = {
     groupBy: async (args) => {
       groupedQueries.push(args);
+      if (args.by.join(",") === "currency" && args.where.campaignAttribution) {
+        return [{ currency: "USD", _sum: { total: "30.00" }, _count: { _all: 2 } }];
+      }
       if (args.by.join(",") === "currency") {
         return args.where.createdAt.lt
           ? [{ currency: "USD", _sum: { total: "80.00" }, _count: { _all: 1 } }]
@@ -1303,6 +1306,18 @@ test("analytics aggregates completed revenue, repeat buyers, campaigns and loyal
       _sum: { audienceCount: 20, sentCount: 16, failedCount: 2, skippedCount: 2 },
     };
   } };
+  prisma.campaignAttribution = {
+    aggregate: async ({ where }) => {
+      assert.equal(where.businessId, "tenant-one");
+      assert.ok(where.clickedAt.gte instanceof Date);
+      return { _count: { _all: 8 }, _sum: { clickCount: 12 } };
+    },
+    count: async ({ where }) => {
+      assert.equal(where.businessId, "tenant-one");
+      assert.ok(where.orders.some);
+      return 2;
+    },
+  };
   prisma.loyaltyAccount = { aggregate: async ({ where }) => {
     assert.deepEqual(where, { businessId: "tenant-one" });
     return { _count: { _all: 4 }, _sum: { balance: 150 } };
@@ -1362,14 +1377,16 @@ test("analytics aggregates completed revenue, repeat buyers, campaigns and loyal
   ]);
   assert.deepEqual(data.campaigns, {
     campaignCount: 2, audienceCount: 20, sentCount: 16, failedCount: 2, skippedCount: 2,
-    deliveryRate: 80, revenueAttributionAvailable: false,
-    revenueAttributionNote: "Campaign delivery is tracked, but clicks and resulting orders are not yet linked to campaigns.",
+    deliveryRate: 80, uniqueClicks: 8, clickCount: 12, convertedCustomers: 2,
+    convertedOrders: 2, conversionRate: 25,
+    attributedRevenueByCurrency: [{ currency: "USD", revenue: 30, orderCount: 2 }],
+    revenueAttributionAvailable: true, attributionWindowDays: 7, attributionModel: "LAST_CLICK",
   });
   assert.deepEqual(data.loyalty, {
     memberCount: 4, activeMembers: 3, outstandingPoints: 150,
     pointsEarned: 100, pointsRedeemed: 30, pointsAdjustedNet: 5, transactions: 4,
   });
-  assert.equal(groupedQueries.length, 5);
+  assert.equal(groupedQueries.length, 6);
   assert.ok(groupedQueries.every((query) => query.where.businessId === "tenant-one"));
   await app.close();
 });
@@ -1380,6 +1397,10 @@ test("analytics validates reporting periods and remains readable to staff", asyn
   prisma.order = { groupBy: async () => { queried = true; return []; } };
   prisma.customer = { count: async () => 0 };
   prisma.marketingCampaignDelivery = { aggregate: async () => ({ _count: { _all: 0 }, _sum: {} }) };
+  prisma.campaignAttribution = {
+    aggregate: async () => ({ _count: { _all: 0 }, _sum: { clickCount: 0 } }),
+    count: async () => 0,
+  };
   prisma.loyaltyAccount = { aggregate: async () => ({ _count: { _all: 0 }, _sum: {} }) };
   prisma.loyaltyTransaction = { groupBy: async () => [] };
   const app = createApiServer({ prisma, botToken: token });
@@ -1397,6 +1418,6 @@ test("analytics validates reporting periods and remains readable to staff", asyn
   });
   assert.equal(allowed.statusCode, 200, allowed.body);
   assert.equal(allowed.json().periodDays, 90);
-  assert.equal(allowed.json().campaigns.revenueAttributionAvailable, false);
+  assert.equal(allowed.json().campaigns.revenueAttributionAvailable, true);
   await app.close();
 });
