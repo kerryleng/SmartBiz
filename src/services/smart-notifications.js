@@ -86,7 +86,7 @@ export function createSmartNotificationRunner({ prisma, sendTelegramMessage = nu
           const text = [
             "🔔 SmartBiz · " + business.name,
             "",
-            String(payload.title || "Business update"),
+            String(preference?.language === "km" ? (KHMER_TITLES[event.eventType] || payload.title || "ការជូនដំណឹង") : (payload.title || "Business update")),
             String(payload.body || ""),
           ].filter(Boolean).join("\n");
           await sendTelegramMessage(String(member.user.telegramId), text, { disable_web_page_preview: true });
