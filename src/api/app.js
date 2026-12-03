@@ -442,6 +442,9 @@ export function createApiServer({
         lifetimeCustomerGroups,
         totalCustomers,
         campaignStats,
+        campaignClickStats,
+        campaignConversionGroups,
+        campaignConvertedCustomers,
         loyaltyAccounts,
         loyaltyTransactionGroups,
         activeLoyaltyAccounts,
@@ -474,6 +477,26 @@ export function createApiServer({
           where: { businessId, startedAt: { gte: periodStart, lte: now } },
           _count: { _all: true },
           _sum: { audienceCount: true, sentCount: true, failedCount: true, skippedCount: true },
+        }),
+        prisma.campaignAttribution.aggregate({
+          where: { businessId, sentAt: { not: null }, clickedAt: { gte: periodStart, lte: now } },
+          _count: { _all: true },
+          _sum: { clickCount: true },
+        }),
+        prisma.order.groupBy({
+          by: ["currency"],
+          where: {
+            businessId, status: "COMPLETED",
+            campaignAttribution: { is: { businessId, sentAt: { not: null }, clickedAt: { gte: periodStart, lte: now } } },
+          },
+          _sum: { total: true },
+          _count: { _all: true },
+        }),
+        prisma.campaignAttribution.count({
+          where: {
+            businessId, sentAt: { not: null }, clickedAt: { gte: periodStart, lte: now },
+            orders: { some: { status: "COMPLETED" } },
+          },
         }),
         prisma.loyaltyAccount.aggregate({
           where: { businessId },
@@ -542,6 +565,16 @@ export function createApiServer({
       }).length;
       const campaignAudience = campaignStats._sum?.audienceCount ?? 0;
       const campaignSent = campaignStats._sum?.sentCount ?? 0;
+      const campaignUniqueClicks = campaignClickStats._count?._all ?? 0;
+      const campaignClickCount = campaignClickStats._sum?.clickCount ?? 0;
+      const campaignConvertedOrders = campaignConversionGroups.reduce(
+        (total, group) => total + (group._count?._all ?? 0), 0,
+      );
+      const campaignAttributedRevenueByCurrency = campaignConversionGroups.map((group) => ({
+        currency: group.currency,
+        revenue: Number(group._sum?.total ?? 0),
+        orderCount: group._count?._all ?? 0,
+      }));
       const loyaltyByType = new Map(loyaltyTransactionGroups.map((group) => [
         group.type,
         { points: Number(group._sum?.pointsChange ?? 0), count: group._count?._all ?? 0 },
@@ -570,8 +603,15 @@ export function createApiServer({
           failedCount: campaignStats._sum?.failedCount ?? 0,
           skippedCount: campaignStats._sum?.skippedCount ?? 0,
           deliveryRate: campaignAudience ? (campaignSent / campaignAudience) * 100 : 0,
-          revenueAttributionAvailable: false,
-          revenueAttributionNote: "Campaign delivery is tracked, but clicks and resulting orders are not yet linked to campaigns.",
+          uniqueClicks: campaignUniqueClicks,
+          clickCount: campaignClickCount,
+          convertedCustomers: campaignConvertedCustomers,
+          convertedOrders: campaignConvertedOrders,
+          conversionRate: campaignUniqueClicks ? (campaignConvertedCustomers / campaignUniqueClicks) * 100 : 0,
+          attributedRevenueByCurrency: campaignAttributedRevenueByCurrency,
+          revenueAttributionAvailable: true,
+          attributionWindowDays: 7,
+          attributionModel: "LAST_CLICK",
         },
         loyalty: {
           memberCount: loyaltyAccounts._count?._all ?? 0,
