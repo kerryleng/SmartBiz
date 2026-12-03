@@ -1,58 +1,144 @@
 (() => {
   const webApp = window.Telegram?.WebApp;
-  const form = document.getElementById("onboarding-form");
-  const button = document.getElementById("submit-button");
-  const message = document.getElementById("message");
+  const $ = (id) => document.getElementById(id);
+  const state = { initData: webApp?.initData || "", businesses: [], business: null, view: "overview" };
+  const sections = ["loading", "workspace-picker", "onboarding", "dashboard"];
+  if (webApp) { webApp.ready(); webApp.expand(); }
 
-  if (webApp) {
-    webApp.ready();
-    webApp.expand();
-    document.documentElement.style.setProperty("--tg-theme-bg-color", webApp.themeParams?.bg_color || "");
+  function show(id) { sections.forEach((key) => $(key).classList.toggle("hidden", key !== id)); }
+  function message(text, kind = "") { $("dashboard-message").textContent = text; $("dashboard-message").className = kind; }
+  function node(tag, text, className) {
+    const el = document.createElement(tag);
+    if (text !== undefined) el.textContent = String(text);
+    if (className) el.className = className;
+    return el;
+  }
+  async function api(path, options = {}) {
+    if (!state.initData) throw new Error("Open SmartBiz inside Telegram to authenticate.");
+    const response = await fetch(path, {
+      ...options,
+      headers: { ...(options.body ? { "Content-Type": "application/json" } : {}),
+        Authorization: `tma ${state.initData}`, ...(options.headers || {}) },
+    });
+    const result = response.status === 204 ? null : await response.json();
+    if (!response.ok) throw new Error(result?.error || `Request failed (${response.status}).`);
+    return result;
+  }
+  function setView(view) {
+    state.view = view;
+    document.querySelectorAll("nav button").forEach((button) =>
+      button.setAttribute("aria-current", button.dataset.view === view ? "page" : "false"));
+    renderView().catch((error) => message(error.message, "error"));
+  }
+  function listPanel(title, records, primary, secondary) {
+    const panel = node("section", undefined, "panel");
+    panel.append(node("h2", title));
+    if (!records.length) panel.append(node("p", "Nothing here yet."));
+    records.slice(0, 30).forEach((record) => {
+      const item = node("div", undefined, "item");
+      item.append(node("strong", primary(record)));
+      const detail = secondary(record);
+      if (detail) item.append(node("small", detail));
+      panel.append(item);
+    });
+    return panel;
+  }
+  async function loadBusinesses() {
+    show("loading");
+    const businesses = await api("/api/v1/me/businesses");
+    state.businesses = businesses;
+    if (!businesses.length) { show("onboarding"); return; }
+    const list = $("workspace-list");
+    list.replaceChildren();
+    businesses.forEach((business) => {
+      const button = node("button", undefined, "workspace-card");
+      button.type = "button";
+      const info = node("span");
+      info.append(node("strong", business.name), node("small", `${business.type.replaceAll("_", " ")} · ${business.role}`));
+      const badge = node("span", business.subscription?.planCode || "No plan", "muted");
+      button.append(info, badge);
+      button.addEventListener("click", () => openBusiness(business));
+      list.append(button);
+    });
+    show("workspace-picker");
+  }
+  async function openBusiness(business) {
+    state.business = business;
+    $("business-name-heading").textContent = business.name;
+    $("business-meta").textContent = `${business.type.replaceAll("_", " ")} · ${business.currency} · ${business.role}`;
+    $("subscription-line").textContent = business.subscription
+      ? `Plan: ${business.subscription.planName || business.subscription.planCode} · ${business.subscription.status}`
+      : "Subscription not configured";
+    show("dashboard");
+    setView("overview");
+  }
+  async function renderView() {
+    const root = $("view-content");
+    root.replaceChildren();
+    message("Loading…");
+    const id = encodeURIComponent(state.business.businessId);
+    const base = `/api/v1/businesses/${id}`;
+    if (state.view === "overview") {
+      const [products, customers, orders, inventory, profile] = await Promise.all([
+        api(base + "/products"), api(base + "/customers"), api(base + "/orders").catch(() => []),
+        api(base + "/inventory"), api(base + "/profile"),
+      ]);
+      const stats = node("div", undefined, "stats");
+      [[products.length, "Products"], [customers.length, "Customers"], [orders.length, "Orders"], [inventory.length, "Inventory items"]]
+        .forEach(([value, label]) => { const card = node("div", undefined, "stat"); card.append(node("b", value), node("span", label)); stats.append(card); });
+      root.append(stats);
+      const welcome = node("section", undefined, "panel");
+      welcome.append(node("h2", `Welcome to ${profile.name}`), node("p", "Your business workspace is ready. Use the sections above to manage daily operations."));
+      root.append(welcome);
+    } else if (state.view === "products") {
+      const records = await api(base + "/products");
+      root.append(listPanel("Products", records, (x) => x.name, (x) => `${state.business.currency} ${x.price} · ${x.status}`));
+    } else if (state.view === "customers") {
+      const records = await api(base + "/customers");
+      root.append(listPanel("Customers", records, (x) => x.displayName || [x.firstName, x.lastName].filter(Boolean).join(" ") || "Unnamed customer", (x) => x.phone || x.email || ""));
+    } else if (state.view === "orders") {
+      const records = await api(base + "/orders");
+      root.append(listPanel("Orders", records, (x) => x.orderNumber || x.id, (x) => `${x.status} · ${state.business.currency} ${x.total}`));
+    } else if (state.view === "inventory") {
+      const records = await api(base + "/inventory");
+      root.append(listPanel("Inventory", records, (x) => x.product?.name || x.productName || x.id, (x) => `${x.quantity} ${x.unit || "unit"}`));
+    } else if (state.view === "profile") {
+      const profile = await api(base + "/profile");
+      const panel = node("section", undefined, "panel");
+      panel.append(node("h2", "Business profile"));
+      [["Name", profile.name], ["Type", profile.type], ["Phone", profile.phone || "Not set"],
+        ["Email", profile.email || "Not set"], ["Address", profile.address || "Not set"],
+        ["Currency", profile.currency], ["Timezone", profile.timezone]].forEach(([label, value]) => {
+          const row = node("div", undefined, "item"); row.append(node("small", label), node("strong", value)); panel.append(row);
+        });
+      root.append(panel);
+    }
+    message("");
   }
 
-  function showMessage(text, kind = "") {
-    message.textContent = text;
-    message.className = kind;
-  }
-
-  form.addEventListener("submit", async (event) => {
+  $("onboarding-form").addEventListener("submit", async (event) => {
     event.preventDefault();
-    const initData = webApp?.initData;
-    if (!initData) {
-      showMessage("Please open SmartBiz from its Telegram bot to continue.", "error");
-      return;
-    }
-
-    const values = new FormData(form);
-    const payload = {
-      name: String(values.get("name") || "").trim(),
-      type: String(values.get("type") || ""),
-      currency: String(values.get("currency") || "USD"),
-    };
-    const phone = String(values.get("phone") || "").trim();
-    if (phone) payload.phone = phone;
-
-    button.disabled = true;
-    showMessage("Creating your secure workspace…");
+    const button = $("submit-button"); button.disabled = true;
+    $("message").textContent = "Creating your workspace…";
     try {
-      const response = await fetch("/api/v1/onboarding", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "Authorization": `tma ${initData}`,
-        },
-        body: JSON.stringify(payload),
-      });
-      const result = await response.json();
-      if (!response.ok) throw new Error(result.error || "Workspace setup failed.");
-      showMessage(`Workspace created: ${result.name}. Your FREE plan is active.`, "success");
-      form.reset();
-      if (webApp?.HapticFeedback) webApp.HapticFeedback.notificationOccurred("success");
-      window.dispatchEvent(new CustomEvent("smartbiz:workspace-created", { detail: result }));
-    } catch (error) {
-      showMessage(error.message || "Unable to create workspace. Please try again.", "error");
-    } finally {
-      button.disabled = false;
-    }
+      const values = new FormData(event.currentTarget);
+      const payload = { name: String(values.get("name") || "").trim(), type: values.get("type"), currency: values.get("currency") };
+      const phone = String(values.get("phone") || "").trim(); if (phone) payload.phone = phone;
+      await api("/api/v1/onboarding", { method: "POST", body: JSON.stringify(payload) });
+      $("message").textContent = "Workspace created. Loading your businesses…";
+      await loadBusinesses();
+    } catch (error) { $("message").textContent = error.message; $("message").className = "error"; }
+    finally { button.disabled = false; }
   });
+  $("new-workspace").addEventListener("click", () => show("onboarding"));
+  $("back-picker").addEventListener("click", () => state.business ? show("dashboard") : show("workspace-picker"));
+  $("switch-workspace").addEventListener("click", loadBusinesses);
+  document.querySelectorAll("nav button").forEach((button) => button.addEventListener("click", () => setView(button.dataset.view)));
+
+  if (!state.initData) {
+    show("loading");
+    $("loading").textContent = "Please open SmartBiz from your Telegram bot to continue.";
+  } else {
+    loadBusinesses().catch((error) => { show("loading"); $("loading").textContent = error.message; });
+  }
 })();
