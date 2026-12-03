@@ -493,7 +493,8 @@ export function createApiServer({ prisma, botToken, getTelegramStatus = () => "s
     const body = parse(z.object({
       orderId: idSchema,
       method: z.enum(["KHQR", "CASH", "BANK_TRANSFER", "OTHER"]),
-      amount: z.coerce.number().finite().positive().max(100000000),
+      amount: z.coerce.number().finite().positive().max(100000000)
+        .refine((value) => Math.abs(value * 100 - Math.round(value * 100)) < 0.000001),
       providerReference: z.string().trim().max(160).optional(),
     }).strict(), request.body);
     if (!body) return sendError(reply, 400, "invalid_request");
