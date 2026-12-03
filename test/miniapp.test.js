@@ -65,6 +65,12 @@ test("serves Mini App client which sends Telegram initData in authorization head
   assert.ok(response.body.includes("/marketing/campaigns"));
   assert.ok(response.body.includes("/loyalty/accounts"));
   assert.ok(response.body.includes("Create a campaign draft"));
+  assert.ok(response.body.includes("Percentage discount"));
+  assert.ok(response.body.includes("Fixed amount discount"));
+  assert.ok(response.body.includes("Maximum discount for percentage offers"));
+  assert.ok(response.body.includes("Eligible campaign offer"));
+  assert.ok(response.body.includes("/marketing/offers/eligible"));
+  assert.ok(response.body.includes("Campaign discount:"));
   assert.ok(response.body.includes("Preview audience"));
   assert.ok(response.body.includes("Send Telegram campaign"));
   assert.ok(response.body.includes("View results"));
