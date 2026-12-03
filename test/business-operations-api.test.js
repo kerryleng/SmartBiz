@@ -1352,7 +1352,12 @@ test("retention automation is owner-managed and validates optional discount term
     },
   };
   prisma.customerRetentionRun = { findMany: async () => [] };
-  const app = createApiServer({ prisma, botToken: token });
+  const app = createApiServer({
+    prisma, botToken: token,
+    getTelegramStatus: () => "running",
+    sendTelegramMessage: async () => ({ message_id: 1 }),
+    trackingBaseUrl: "https://smartbiz.example",
+  });
   const url = "/api/v1/businesses/tenant-one/retention-automation";
   const invalidOffer = await app.inject({
     method: "PUT", url, headers,
