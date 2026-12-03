@@ -40,8 +40,9 @@ test("serves Mini App client which sends Telegram initData in authorization head
   assert.ok(response.body.includes("Update status"));
   assert.ok(response.body.includes("order-status-badge"));
   assert.ok(response.body.includes("order-total"));
-  assert.ok(response.body.includes("status-pending"));
-  assert.ok(response.body.includes("status-preparing"));
+  assert.ok(response.body.includes("String(order.status).toLowerCase()"));
+  assert.ok(response.body.includes("status-confirmed"));
+  assert.ok(response.body.includes("status-ready"));
   assert.ok(response.body.includes('method: "PATCH", body: JSON.stringify({ status: select.value })'));
   assert.ok(response.body.includes("Order status updated."));
   assert.ok(response.body.includes("Add another item"));
