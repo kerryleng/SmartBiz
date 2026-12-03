@@ -131,7 +131,7 @@ test("merchant onboarding and tenant workflows persist safely in PostgreSQL", as
       headers: ownerHeaders, payload: { productId: product.id, quantityChange: -11, type: "ADJUSTMENT" },
     });
     assert.equal(negativeStock.statusCode, 409);
-    assert.equal((await prisma.inventoryItem.findUnique({
+    assert.equal(Number((await prisma.inventoryItem.findUnique({
       where: { businessId_productId: { businessId: businessA.businessId, productId: product.id } },
     })).quantity), 10);
 
