@@ -1242,6 +1242,64 @@ export function createApiServer({
     })
   );
 
+  app.get("/api/v1/businesses/:businessId/marketing/campaigns/:campaignId/performance",
+    tenantRoute(roles.read, async ({ request, context, reply }) => {
+      const campaignId = parse(idSchema, request.params.campaignId);
+      if (!campaignId) return sendError(reply, 400, "invalid_request");
+      const campaign = await prisma.marketingCampaign.findFirst({
+        where: { id: campaignId, businessId: context.businessId },
+        select: { id: true, name: true },
+      });
+      if (!campaign) return sendError(reply, 404, "campaign_not_found");
+      const [delivery, clickStats, convertedCustomers, revenueGroups] = await Promise.all([
+        prisma.marketingCampaignDelivery.findFirst({
+          where: { businessId: context.businessId, campaignId },
+          select: { status: true, audienceCount: true, sentCount: true, failedCount: true, skippedCount: true, startedAt: true, finishedAt: true },
+        }),
+        prisma.campaignAttribution.aggregate({
+          where: { businessId: context.businessId, campaignId, sentAt: { not: null }, clickedAt: { not: null } },
+          _count: { _all: true },
+          _sum: { clickCount: true },
+        }),
+        prisma.campaignAttribution.count({
+          where: {
+            businessId: context.businessId, campaignId, clickedAt: { not: null },
+            orders: { some: { status: "COMPLETED" } },
+          },
+        }),
+        prisma.order.groupBy({
+          by: ["currency"],
+          where: {
+            businessId: context.businessId,
+            status: "COMPLETED",
+            campaignAttribution: { is: { businessId: context.businessId, campaignId } },
+          },
+          _sum: { total: true },
+          _count: { _all: true },
+        }),
+      ]);
+      const convertedOrders = revenueGroups.reduce((total, group) => total + (group._count?._all ?? 0), 0);
+      const uniqueClicks = clickStats._count?._all ?? 0;
+      return {
+        campaignId: campaign.id,
+        campaignName: campaign.name,
+        delivery,
+        uniqueClicks,
+        clickCount: clickStats._sum?.clickCount ?? 0,
+        convertedCustomers,
+        convertedOrders,
+        conversionRate: uniqueClicks ? (convertedCustomers / uniqueClicks) * 100 : 0,
+        attributionWindowDays: 7,
+        attributionModel: "LAST_CLICK",
+        attributedRevenueByCurrency: revenueGroups.map((group) => ({
+          currency: group.currency,
+          revenue: Number(group._sum?.total ?? 0),
+          orderCount: group._count?._all ?? 0,
+        })),
+      };
+    })
+  );
+
   app.post("/api/v1/businesses/:businessId/marketing/campaigns/:campaignId/send",
     tenantRoute(roles.write, async ({ request, context, identity, reply }) => {
       if (typeof sendTelegramMessage !== "function" || getTelegramStatus() !== "running") {
