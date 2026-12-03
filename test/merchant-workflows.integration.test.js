@@ -199,7 +199,7 @@ test("merchant onboarding and tenant workflows persist safely in PostgreSQL", as
     });
     assert.equal(conversionDashboard.json().metrics.converted, 1);
     const pilotActivities = await prisma.merchantPilotActivity.findMany({ where: { leadId: pilotLeadId } });
-    assert.equal(pilotActivities.length, 4);
+    assert.equal(pilotActivities.length, 5);
 
     const cancellation = await app.inject({
       method: "POST", url: "/api/v1/businesses/" + businessB.businessId + "/subscription/cancel", headers: otherHeaders, payload: {},
