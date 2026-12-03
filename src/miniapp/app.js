@@ -163,23 +163,27 @@
       };
       const canManageOrders = ["OWNER", "ADMIN", "MANAGER"].includes(state.business.role);
       records.forEach((order) => {
-        const card = node("div", undefined, "item");
-        card.append(node("strong", order.orderNumber || order.id));
-        card.append(node("small", `${order.status} · ${state.business.currency} ${Number(order.total).toFixed(2)}`));
+        const card = node("article", undefined, "order-card item");
+        const heading = node("div", undefined, "order-heading");
+        heading.append(node("strong", order.orderNumber || order.id, "order-number"));
+        heading.append(node("span", order.status, `order-status-badge status-${String(order.status).toLowerCase()}`));
+        card.append(heading);
+        card.append(node("strong", `${state.business.currency} ${Number(order.total).toFixed(2)}`, "order-total"));
         if (Array.isArray(order.items) && order.items.length) {
-          card.append(node("small", order.items.map((item) => `${item.productName} × ${Number(item.quantity)}`).join(" · ")));
+          card.append(node("small", order.items.map((item) => `${item.productName} × ${Number(item.quantity)}`).join(" · "), "order-products"));
         }
         const latest = order.statusHistory?.[0];
         if (latest?.createdAt) {
           const actor = latest.changedBy
             ? [latest.changedBy.firstName, latest.changedBy.lastName].filter(Boolean).join(" ") || latest.changedBy.username
             : "";
-          card.append(node("small", `Last status update: ${new Date(latest.createdAt).toLocaleString()}${actor ? ` · ${actor}` : ""}`));
+          card.append(node("small", `Last status update: ${new Date(latest.createdAt).toLocaleString()}${actor ? ` · ${actor}` : ""}`, "order-history"));
         }
         const nextStatuses = transitions[order.status] || [];
         if (canManageOrders && nextStatuses.length) {
-          const controls = node("div", undefined, "item");
+          const controls = node("div", undefined, "order-status-controls");
           const select = node("select");
+          select.setAttribute("aria-label", `Next status for ${order.orderNumber || order.id}`);
           const placeholder = node("option", "Choose next status…");
           placeholder.value = "";
           placeholder.selected = true;
@@ -189,7 +193,7 @@
             option.value = status;
             select.append(option);
           });
-          const update = node("button", "Update status", "primary");
+          const update = node("button", "Update status", "primary order-update-button");
           update.type = "button";
           update.disabled = true;
           select.addEventListener("change", () => { update.disabled = !select.value; });

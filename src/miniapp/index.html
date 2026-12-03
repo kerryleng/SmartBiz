@@ -26,6 +26,22 @@ nav button[aria-current="page"]{outline:2px solid var(--tg-theme-button-color,#2
 .stats{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.stat{margin:0;padding:14px}.stat b{display:block;font-size:23px}.stat span{font-size:12px;color:var(--tg-theme-hint-color,#687386)}
 .item{padding:12px 0;border-bottom:1px solid var(--tg-theme-section-separator-color,#ddd)}.item:last-child{border:0}
 .item strong{display:block}.item small{color:var(--tg-theme-hint-color,#687386)}
+.order-card{padding:18px 0}
+.order-heading{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:10px}
+.order-number{font-size:15px;overflow-wrap:anywhere}
+.order-status-badge{display:inline-flex;align-items:center;justify-content:center;width:max-content;max-width:100%;padding:7px 11px;border:1px solid currentColor;border-radius:999px;font-size:12px;font-weight:850;letter-spacing:.045em;line-height:1.2;white-space:nowrap}
+.status-pending{color:#fbbf24;background:rgba(251,191,36,.15)}
+.status-confirmed{color:#60a5fa;background:rgba(96,165,250,.16)}
+.status-preparing{color:#fb923c;background:rgba(251,146,60,.16)}
+.status-ready{color:#4ade80;background:rgba(74,222,128,.15)}
+.status-completed{color:#2dd4bf;background:rgba(45,212,191,.15)}
+.status-canceled{color:#f87171;background:rgba(248,113,113,.15)}
+.order-total{display:block;font-size:18px;font-weight:800;margin:0 0 7px}
+.order-products{display:block;font-size:14px;line-height:1.4;color:var(--tg-theme-text-color,#17202a);overflow-wrap:anywhere}
+.order-history{display:block;margin-top:10px;font-size:11px;line-height:1.4}
+.order-status-controls{margin-top:14px;padding-top:12px;border-top:1px solid var(--tg-theme-section-separator-color,#ddd)}
+.order-status-controls select{margin-top:0}
+.order-status-controls .order-update-button{margin-top:8px}
 </style></head>
 <body><main>
 <header><div class="brand">SMARTBIZ</div><h1>Business workspace</h1><p>Manage your business operations securely from Telegram.</p></header>
