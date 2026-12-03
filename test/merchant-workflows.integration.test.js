@@ -175,6 +175,16 @@ test("merchant onboarding and tenant workflows persist safely in PostgreSQL", as
   } finally {
     await app.close();
     for (const businessId of createdBusinessIds) {
+      // Remove dependent records in FK-safe order before deleting the tenant.
+      await prisma.orderItem.deleteMany({ where: { businessId } });
+      await prisma.payment.deleteMany({ where: { businessId } });
+      await prisma.booking.deleteMany({ where: { businessId } });
+      await prisma.order.deleteMany({ where: { businessId } });
+      await prisma.inventoryMovement.deleteMany({ where: { businessId } });
+      await prisma.inventoryItem.deleteMany({ where: { businessId } });
+      await prisma.product.deleteMany({ where: { businessId } });
+      await prisma.customer.deleteMany({ where: { businessId } });
+      await prisma.category.deleteMany({ where: { businessId } });
       await prisma.business.deleteMany({ where: { id: businessId } });
     }
     await prisma.user.deleteMany({ where: { telegramId: { in: [BigInt(ownerId), BigInt(otherOwnerId), BigInt(staffId)] } } });
