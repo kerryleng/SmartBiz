@@ -5,6 +5,7 @@ on:
     branches:
       - feat/payment-management
       - phase1-prisma7-security
+      - feature/smart-intelligence-center
   pull_request:
     branches:
       - phase1-prisma7-security
