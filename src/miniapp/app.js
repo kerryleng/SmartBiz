@@ -589,6 +589,7 @@
         topPanel.append(node("h3", state.business.type === "RESTAURANT" ? "Top-selling menu items" : "Top-selling products"));
         topPanel.append(node("p", "Ranked by units in completed orders. Change compares with the previous period."));
         if (!data.topItems.length) topPanel.append(node("p", "No item-level sales yet. Record completed orders with item details to unlock trends."));
+        const maxUnits = Math.max(1, ...data.topItems.map((item) => Number(item.unitsSold || 0)));
         data.topItems.forEach((item, index) => {
           const row = node("div", undefined, "review-item-row");
           const heading = node("div", undefined, "review-item-heading");
@@ -596,6 +597,10 @@
           copy.append(node("strong", (index + 1) + ". " + item.name));
           copy.append(node("small", (item.category ? item.category + " · " : "") + item.orders + " orders"));
           heading.append(copy, node("b", item.unitsSold + " sold")); row.append(heading);
+          const track = node("div", undefined, "insight-bar-track");
+          const fill = node("div", undefined, "insight-bar-fill");
+          fill.style.width = Math.max(3, Math.min(100, Number(item.unitsSold || 0) / maxUnits * 100)) + "%";
+          track.append(fill); row.append(track);
           if (item.newlyPopular) row.append(node("small", "New sales signal · no sampled sales in previous period", "review-positive"));
           else if (item.trendPercent !== null) row.append(node("small", (item.trendPercent >= 0 ? "+" : "") + item.trendPercent.toFixed(0) + "% units vs previous period", item.trendPercent >= 0 ? "review-positive" : "review-negative"));
           topPanel.append(row);
