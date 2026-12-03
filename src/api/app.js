@@ -105,8 +105,18 @@ export function createApiServer({
   getTelegramStatus = () => "starting",
   getTelegramBotUsername = () => null,
   sendTelegramMessage = null,
+  trackingBaseUrl = null,
 }) {
   const app = Fastify({ logger: { level: "error" }, bodyLimit: 1024 * 1024 });
+  let publicTrackingOrigin = null;
+  try {
+    const parsedTrackingUrl = new URL(trackingBaseUrl);
+    if (parsedTrackingUrl.protocol === "https:" && !parsedTrackingUrl.username && !parsedTrackingUrl.password) {
+      publicTrackingOrigin = parsedTrackingUrl.origin;
+    }
+  } catch {
+    publicTrackingOrigin = null;
+  }
 
   async function identityFromRequest(request) {
     const authorization = request.headers.authorization || "";
@@ -173,6 +183,91 @@ export function createApiServer({
       }
     };
   }
+
+  // Public campaign offer landing page. The opaque token is stored only as a hash;
+  // clicks are recorded only for an actually sent message and an opted-in customer.
+  app.get("/c/:token", async (request, reply) => {
+    const token = parse(z.string().regex(/^[A-Za-z0-9_-]{32,64}$/), request.params.token);
+    const headers = reply
+      .header("Cache-Control", "no-store")
+      .header("Referrer-Policy", "no-referrer")
+      .header("X-Content-Type-Options", "nosniff")
+      .header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
+    const escapeHtml = (value) => String(value ?? "").replace(/[&<>"']/g, (character) => ({
+      "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+    })[character]);
+    const unavailable = () => headers.code(404).type("text/html; charset=utf-8").send(
+      "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Offer unavailable</title><body><main><h1>Offer unavailable</h1><p>This offer link is invalid or has expired. Please contact the business for current offers.</p></main></body></html>"
+    );
+    if (!token) return unavailable();
+
+    const now = new Date();
+    const attribution = await prisma.campaignAttribution.findFirst({
+      where: {
+        tokenHash: createHash("sha256").update(token).digest("hex"),
+        tokenExpiresAt: { gt: now },
+        sentAt: { not: null },
+      },
+      select: {
+        id: true, businessId: true, clickedAt: true,
+        customer: { select: { marketingOptIn: true } },
+        campaign: {
+          select: {
+            name: true, message: true, promotionText: true,
+            business: { select: { name: true } },
+          },
+        },
+      },
+    });
+    if (!attribution || !attribution.customer.marketingOptIn) return unavailable();
+
+    if (!attribution.clickedAt) {
+      const firstClick = await prisma.campaignAttribution.updateMany({
+        where: {
+          id: attribution.id, businessId: attribution.businessId,
+          tokenExpiresAt: { gt: now }, sentAt: { not: null }, clickedAt: null,
+        },
+        data: {
+          clickedAt: now,
+          attributionExpiresAt: new Date(now.getTime() + 7 * 86400000),
+          clickCount: { increment: 1 },
+        },
+      });
+      if (firstClick.count === 0) {
+        await prisma.campaignAttribution.updateMany({
+          where: {
+            id: attribution.id, businessId: attribution.businessId,
+            tokenExpiresAt: { gt: now }, sentAt: { not: null }, clickedAt: { not: null },
+          },
+          data: { clickCount: { increment: 1 } },
+        });
+      }
+    } else {
+      await prisma.campaignAttribution.updateMany({
+        where: {
+          id: attribution.id, businessId: attribution.businessId,
+          tokenExpiresAt: { gt: now }, sentAt: { not: null }, clickedAt: { not: null },
+        },
+        data: { clickCount: { increment: 1 } },
+      });
+    }
+
+    const businessName = escapeHtml(attribution.campaign.business.name);
+    const campaignName = escapeHtml(attribution.campaign.name);
+    const message = escapeHtml(attribution.campaign.message).replace(/\n/g, "<br>");
+    const promotion = attribution.campaign.promotionText
+      ? `<section class="offer"><strong>Offer</strong><p>${escapeHtml(attribution.campaign.promotionText)}</p></section>`
+      : "";
+    return headers.code(200).type("text/html; charset=utf-8").send(
+      `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${campaignName} · ${businessName}</title><style>
+      *{box-sizing:border-box}body{margin:0;padding:24px 16px;background:#f3f5f8;color:#1f2937;font:16px/1.55 system-ui,-apple-system,"Segoe UI",sans-serif}
+      main{max-width:520px;margin:7vh auto;padding:28px;background:#fff;border-radius:18px;box-shadow:0 8px 32px #17202a12}
+      .brand{font-size:12px;letter-spacing:.15em;font-weight:800;color:#2563eb}h1{font-size:25px;line-height:1.2;margin:12px 0 4px}
+      .business{color:#64748b;margin:0 0 22px}.message{margin:20px 0}.offer{padding:16px;background:#eff6ff;border-radius:12px}
+      .offer p{margin:6px 0 0;font-weight:650}.note{font-size:13px;color:#64748b;margin-top:24px;padding-top:16px;border-top:1px solid #e2e8f0}
+      </style></head><body><main><div class="brand">SMARTBIZ OFFER</div><h1>${campaignName}</h1><p class="business">${businessName}</p><div class="message">${message}</div>${promotion}<p class="note">Show this offer to the business when placing your order. Any discount or reward is subject to the business's terms and is not automatically applied at checkout.</p></main></body></html>`
+    );
+  });
 
   // Telegram Mini App static shell. Telegram initData is sent only in the
   // Authorization header; the client never supplies a trusted user identity.
