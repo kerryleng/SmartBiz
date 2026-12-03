@@ -115,3 +115,18 @@ test("malformed plan entitlements fail closed", async () => {
   assert.equal(response.json().error, "plan_configuration_error");
   await app.close();
 });
+
+test("order list is scoped to the active tenant", async () => {
+  const prisma = basePrisma();
+  prisma.order = { findMany: async (args) => {
+    assert.deepEqual(args.where, { businessId: "tenant-one" });
+    return [{ id: "order-a", businessId: "tenant-one", total: "12.00" }];
+  } };
+  const app = createApiServer({ prisma, botToken: token });
+  const response = await app.inject({
+    method: "GET", url: "/api/v1/businesses/tenant-one/orders", headers,
+  });
+  assert.equal(response.statusCode, 200);
+  assert.equal(response.json()[0].businessId, "tenant-one");
+  await app.close();
+});
