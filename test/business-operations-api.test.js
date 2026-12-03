@@ -1338,6 +1338,102 @@ test("campaign sending is blocked when the public tracking origin is not configu
   await app.close();
 });
 
+test("retention automation is owner-managed and validates optional discount terms", async () => {
+  const prisma = basePrisma();
+  prisma.user = { findUnique: async () => ({ id: "user-one" }) };
+  let stored = null;
+  let upsertCalls = 0;
+  prisma.customerRetentionAutomation = {
+    findUnique: async () => stored,
+    upsert: async ({ create, update }) => {
+      upsertCalls += 1;
+      stored = { ...(stored || create), ...update, ...(stored ? {} : create), id: "retention-one" };
+      return stored;
+    },
+  };
+  prisma.customerRetentionRun = { findMany: async () => [] };
+  const app = createApiServer({ prisma, botToken: token });
+  const url = "/api/v1/businesses/tenant-one/retention-automation";
+  const invalidOffer = await app.inject({
+    method: "PUT", url, headers,
+    payload: {
+      enabled: true, inactivityDays: 30, cooldownDays: 30, maxRecipientsPerRun: 25,
+      messageTemplate: "Hi {customerName}, welcome back.", offerType: "PERCENT",
+      discountValue: 101, maxDiscount: null, offerValidDays: 7,
+    },
+  });
+  assert.equal(invalidOffer.statusCode, 400);
+  assert.equal(upsertCalls, 0);
+
+  const created = await app.inject({
+    method: "PUT", url, headers,
+    payload: {
+      enabled: true, inactivityDays: 45, cooldownDays: 30, maxRecipientsPerRun: 10,
+      messageTemplate: "Hi {customerName}, we miss you at {businessName}.",
+      offerType: "PERCENT", discountValue: 15, maxDiscount: 5, offerValidDays: 10,
+    },
+  });
+  assert.equal(created.statusCode, 201, created.body);
+  assert.equal(created.json().enabled, true);
+  assert.equal(created.json().inactivityDays, 45);
+  assert.equal(Number(created.json().discountValue), 15);
+  assert.equal(Number(created.json().maxDiscount), 5);
+  assert.ok(created.json().nextRunAt);
+
+  const disabled = await app.inject({
+    method: "PUT", url, headers,
+    payload: {
+      enabled: false, inactivityDays: 45, cooldownDays: 30, maxRecipientsPerRun: 10,
+      messageTemplate: "Hi {customerName}, we miss you at {businessName}.",
+      offerType: null, discountValue: null, maxDiscount: null, offerValidDays: 7,
+    },
+  });
+  assert.equal(disabled.statusCode, 200, disabled.body);
+  assert.equal(disabled.json().enabled, false);
+  assert.equal(disabled.json().nextRunAt, null);
+  assert.equal(disabled.json().offerType, null);
+  const snapshot = await app.inject({ method: "GET", url, headers });
+  assert.equal(snapshot.statusCode, 200, snapshot.body);
+  assert.equal(snapshot.json().config.enabled, false);
+  assert.deepEqual(snapshot.json().runs, []);
+  await app.close();
+});
+
+test("retention automation preview reports lapsed, opted-in, linked and cooldown-eligible customers", async () => {
+  const prisma = basePrisma();
+  const automation = { id: "retention-one", inactivityDays: 30, cooldownDays: 30, maxRecipientsPerRun: 10 };
+  prisma.customerRetentionAutomation = { findUnique: async () => automation };
+  prisma.order = { groupBy: async ({ where }) => {
+    assert.deepEqual(where, {
+      businessId: "tenant-one", status: "COMPLETED", customerId: { not: null },
+    });
+    return [
+      { customerId: "lapsed-one", _max: { createdAt: new Date(Date.now() - 45 * 86400000) } },
+      { customerId: "recent-one", _max: { createdAt: new Date() } },
+    ];
+  } };
+  prisma.customer = { count: async ({ where }) => {
+    assert.deepEqual(where.id.in, ["lapsed-one"]);
+    if (where.retentionContacts) return 1;
+    if (where.telegramId) return 2;
+    if (where.marketingOptIn) return 3;
+    return 4;
+  } };
+  const app = createApiServer({ prisma, botToken: token });
+  const response = await app.inject({
+    method: "GET",
+    url: "/api/v1/businesses/tenant-one/retention-automation/preview",
+    headers,
+  });
+  assert.equal(response.statusCode, 200, response.body);
+  assert.deepEqual(response.json(), {
+    inactivityDays: 30, cooldownDays: 30, maxRecipientsPerRun: 10,
+    lapsedCustomers: 4, optedInCustomers: 3, telegramLinkedCustomers: 2,
+    cooldownEligibleCustomers: 1, estimatedRecipients: 1,
+  });
+  await app.close();
+});
+
 test("analytics aggregates completed revenue, repeat buyers, campaigns and loyalty by reporting period", async () => {
   const prisma = basePrisma("STAFF");
   const now = Date.now();
