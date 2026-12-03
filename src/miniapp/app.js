@@ -178,11 +178,16 @@
           metricCard(data.campaigns.clickCount, "Total offer-link visits"),
           metricCard(data.campaigns.convertedCustomers, "Customers converted"),
           metricCard(data.campaigns.convertedOrders, "Attributed completed orders"),
+          metricCard(data.campaigns.reservedOffers, "Offers reserved"),
+          metricCard(data.campaigns.redeemedOffers, "Offers redeemed"),
           metricCard(percent(data.campaigns.conversionRate), "Click-to-customer conversion"),
         );
         campaignPanel.append(campaignStats);
         data.campaigns.attributedRevenueByCurrency.forEach((row) => {
           campaignPanel.append(metricCard(amount(row.currency,row.revenue), `Attributed sales · ${row.currency}`));
+        });
+        data.campaigns.discountsAppliedByCurrency.forEach((row) => {
+          campaignPanel.append(metricCard(amount(row.currency,row.discountAmount), `Discounts applied · ${row.currency}`));
         });
         const attributionNotice = node("p",
           `Attribution uses last-click: the order must belong to the same customer and be created within ${data.campaigns.attributionWindowDays} days after clicking a delivered offer link. Only completed orders count.`);
@@ -371,8 +376,39 @@
       campaignMessage.placeholder = "Write your customer offer or announcement…";
       const promotionLabel = node("label", "Promotion details (optional)"); promotionLabel.htmlFor = "campaign-promotion";
       const promotion = node("input"); promotion.id = "campaign-promotion"; promotion.name = "promotionText";
-      promotion.maxLength = 240; promotion.placeholder = "e.g. 10% off until 31 December";
-      form.append(nameLabel,name,audienceLabel,audience,messageLabel,campaignMessage,promotionLabel,promotion);
+      promotion.maxLength = 240; promotion.placeholder = "e.g. Free drink with lunch";
+      const offerTypeLabel = node("label", "Checkout discount (optional)"); offerTypeLabel.htmlFor = "campaign-offer-type";
+      const offerType = node("select"); offerType.id = "campaign-offer-type"; offerType.name = "offerType";
+      [["NONE","No checkout discount"],["PERCENT","Percentage discount"],["FIXED","Fixed amount discount"]]
+        .forEach(([value,label]) => { const option=node("option",label); option.value=value; offerType.append(option); });
+      const discountValueLabel = node("label", "Discount value"); discountValueLabel.htmlFor = "campaign-discount-value";
+      const discountValue = node("input"); discountValue.id = "campaign-discount-value"; discountValue.name = "discountValue";
+      discountValue.type = "number"; discountValue.min = "0.01"; discountValue.step = "0.01";
+      discountValue.placeholder = "e.g. 10 for 10% or 5.00 fixed";
+      const maxDiscountLabel = node("label", "Maximum discount for percentage offers (optional)"); maxDiscountLabel.htmlFor = "campaign-max-discount";
+      const maxDiscount = node("input"); maxDiscount.id = "campaign-max-discount"; maxDiscount.name = "maxDiscount";
+      maxDiscount.type = "number"; maxDiscount.min = "0.01"; maxDiscount.step = "0.01";
+      const maxRedemptionsLabel = node("label", "Maximum redemptions (optional)"); maxRedemptionsLabel.htmlFor = "campaign-max-redemptions";
+      const maxRedemptions = node("input"); maxRedemptions.id = "campaign-max-redemptions"; maxRedemptions.name = "maxRedemptions";
+      maxRedemptions.type = "number"; maxRedemptions.min = "1"; maxRedemptions.step = "1";
+      const offerExpiryLabel = node("label", "Offer valid until (optional)"); offerExpiryLabel.htmlFor = "campaign-offer-expiry";
+      const offerExpiry = node("input"); offerExpiry.id = "campaign-offer-expiry"; offerExpiry.name = "offerValidUntil";
+      offerExpiry.type = "date"; offerExpiry.min = new Date().toISOString().slice(0,10);
+      offerType.addEventListener("change", () => {
+        const active = offerType.value !== "NONE";
+        discountValue.required = active;
+        discountValue.disabled = !active;
+        maxDiscount.disabled = !active || offerType.value !== "PERCENT";
+        maxRedemptions.disabled = !active;
+        offerExpiry.disabled = !active;
+        discountValue.max = offerType.value === "PERCENT" ? "100" : "";
+      });
+      offerType.dispatchEvent(new Event("change"));
+      form.append(
+        nameLabel,name,audienceLabel,audience,messageLabel,campaignMessage,
+        promotionLabel,promotion,offerTypeLabel,offerType,discountValueLabel,discountValue,
+        maxDiscountLabel,maxDiscount,maxRedemptionsLabel,maxRedemptions,offerExpiryLabel,offerExpiry,
+      );
       const save = node("button", "Save campaign draft", "primary"); save.type = "submit"; form.append(save);
       form.append(node("p", "Campaigns are drafts until an authorised merchant chooses Send Telegram campaign and confirms. Delivery is limited to customers with both recorded marketing consent and a linked Telegram account."));
       const campaignPanel = node("section", undefined, "panel");
@@ -433,6 +469,8 @@
                 [performance.clickCount, "Total link visits"],
                 [performance.convertedCustomers, "Customers converted"],
                 [performance.convertedOrders, "Completed orders attributed"],
+                [performance.reservedRedemptions, "Offers reserved"],
+                [performance.redeemedOffers, "Offers redeemed"],
                 [`${Number(performance.conversionRate).toFixed(1)}%`, "Click-to-customer conversion"],
               ].forEach(([value,label]) => resultStats.append(resultMetric(value,label)));
               previewPanel.append(resultStats);
@@ -443,6 +481,9 @@
                   previewPanel.append(node("p", `Attributed sales: ${row.currency} ${Number(row.revenue).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2})} · ${row.orderCount} orders`));
                 });
               }
+              performance.discountsAppliedByCurrency.forEach((row) => {
+                previewPanel.append(node("p", `Discounts applied: ${row.currency} ${Number(row.discountAmount).toFixed(2)} · ${row.redemptionCount} redemptions`));
+              });
               previewPanel.append(node("small", `Last-click attribution · ${performance.attributionWindowDays}-day window · Only completed orders count`, "crm-contact"));
               previewPanel.scrollIntoView({ behavior: "smooth", block: "start" });
             } catch (error) { message(error.message, "error"); }
@@ -631,6 +672,46 @@
       const none = node("option", "Walk-in customer"); none.value = ""; customerSelect.append(none);
       customers.forEach((customer) => { const option=node("option",customer.displayName || customer.phone || customer.id); option.value=customer.id; customerSelect.append(option); });
       form.append(customerLabel,customerSelect);
+      const offerLabel = node("label", "Eligible campaign offer (optional)"); offerLabel.htmlFor = "order-campaign-offer";
+      const offerSelect = node("select"); offerSelect.id = "order-campaign-offer"; offerSelect.name = "campaignId"; offerSelect.disabled = true;
+      const noOffer = node("option", "Select a customer to check offers"); noOffer.value = ""; offerSelect.append(noOffer);
+      const offerHint = node("p", "Offers appear only for this customer's clicked campaign links within the 7-day attribution window. SmartBiz calculates the discount at checkout.");
+      offerHint.className = "analytics-note";
+      customerSelect.addEventListener("change", async () => {
+        offerSelect.disabled = true;
+        offerSelect.replaceChildren();
+        const placeholder = node("option", "Checking eligible offers…"); placeholder.value = ""; offerSelect.append(placeholder);
+        offerHint.textContent = "Checking campaign offer eligibility…";
+        const customerId = customerSelect.value;
+        if (!customerId) {
+          placeholder.textContent = "Select a customer to check offers";
+          offerHint.textContent = "Walk-in orders cannot redeem customer-specific campaign offers.";
+          return;
+        }
+        try {
+          const offers = await api(base + `/marketing/offers/eligible?customerId=${encodeURIComponent(customerId)}`);
+          offerSelect.replaceChildren();
+          const noneOffer = node("option", "No campaign offer"); noneOffer.value = ""; offerSelect.append(noneOffer);
+          offers.forEach((offer) => {
+            const discountText = offer.offerType === "PERCENT"
+              ? `${Number(offer.discountValue)}% off${offer.maxDiscount ? ` (max ${state.business.currency} ${Number(offer.maxDiscount).toFixed(2)})` : ""}`
+              : `${state.business.currency} ${Number(offer.discountValue).toFixed(2)} off`;
+            const expiryText = offer.offerValidUntil ? ` · valid until ${new Date(offer.offerValidUntil).toLocaleDateString()}` : "";
+            const option = node("option", `${offer.campaignName} · ${discountText}${expiryText}`);
+            option.value = offer.campaignId;
+            offerSelect.append(option);
+          });
+          offerSelect.disabled = false;
+          offerHint.textContent = offers.length
+            ? `${offers.length} eligible offer(s). Each customer can redeem each campaign once. The server validates availability and calculates the final discount.`
+            : "No eligible campaign offers. The customer must have clicked a delivered offer within the last 7 days.";
+        } catch (error) {
+          offerSelect.replaceChildren();
+          const unavailable = node("option", "Offers unavailable"); unavailable.value = ""; offerSelect.append(unavailable);
+          offerHint.textContent = error.message;
+        }
+      });
+      form.append(offerLabel,offerSelect,offerHint);
       const lines = node("div");
       const addLine = () => {
         const row = node("div", undefined, "item");
@@ -665,6 +746,9 @@
         heading.append(node("span", order.status, `order-status-badge status-${String(order.status).toLowerCase()}`));
         card.append(heading);
         card.append(node("strong", `${order.currency || state.business.currency} ${Number(order.total).toFixed(2)}`, "order-total"));
+        if (Number(order.discount) > 0) {
+          card.append(node("small", `Campaign discount: ${order.currency || state.business.currency} ${Number(order.discount).toFixed(2)}${order.offerRedemption?.status ? ` · ${order.offerRedemption.status.toLowerCase()}` : ""}`, "crm-contact"));
+        }
         if (Array.isArray(order.items) && order.items.length) {
           card.append(node("small", order.items.map((item) => `${item.productName} × ${Number(item.quantity)}`).join(" · "), "order-products"));
         }
@@ -974,6 +1058,22 @@
         payload.marketingOptIn = values.get("marketingOptIn") === "on";
       } else if (form.dataset.create === "marketing-campaign") {
         path = "marketing/campaigns";
+        const offerType = String(values.get("offerType") || "NONE");
+        delete payload.offerType;
+        delete payload.discountValue;
+        delete payload.maxDiscount;
+        delete payload.maxRedemptions;
+        delete payload.offerValidUntil;
+        if (offerType !== "NONE") {
+          payload.offerType = offerType;
+          payload.discountValue = Number(values.get("discountValue"));
+          const maxDiscountValue = String(values.get("maxDiscount") || "").trim();
+          const maxRedemptionsValue = String(values.get("maxRedemptions") || "").trim();
+          const expiry = String(values.get("offerValidUntil") || "").trim();
+          if (maxDiscountValue) payload.maxDiscount = Number(maxDiscountValue);
+          if (maxRedemptionsValue) payload.maxRedemptions = Number(maxRedemptionsValue);
+          if (expiry) payload.offerValidUntil = expiry;
+        }
       } else if (form.dataset.create === "loyalty-transaction") {
         path = "loyalty/transactions";
         const points = Number(payload.points);
@@ -995,6 +1095,8 @@
         payload = { items: productIds.map((productId, index) => ({ productId, quantity: Number(quantities[index]) })) };
         const customerId = String(values.get("customerId") || "").trim();
         if (customerId) payload.customerId = customerId;
+        const campaignId = String(values.get("campaignId") || "").trim();
+        if (campaignId) payload.campaignId = campaignId;
       } else if (form.dataset.create === "payment") {
         path = "payments";
         payload.amount = Number(payload.amount);

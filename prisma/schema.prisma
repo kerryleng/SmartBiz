@@ -120,6 +120,17 @@ enum CampaignRecipientStatus {
   SKIPPED
 }
 
+enum CampaignOfferType {
+  PERCENT
+  FIXED
+}
+
+enum CampaignOfferRedemptionStatus {
+  RESERVED
+  REDEEMED
+  RELEASED
+}
+
 model User {
   id          String   @id @default(cuid())
   telegramId  BigInt   @unique
@@ -175,6 +186,7 @@ model Business {
   campaignDeliveries MarketingCampaignDelivery[]
   campaignDeliveryRecipients CampaignDeliveryRecipient[]
   campaignAttributions CampaignAttribution[]
+  campaignOfferRedemptions CampaignOfferRedemption[]
 
   @@index([type, isActive])
   @@index([createdByUserId])
@@ -298,6 +310,7 @@ model Customer {
   telegramLinks CustomerTelegramLink[]
   campaignDeliveryRecipients CampaignDeliveryRecipient[]
   campaignAttributions CampaignAttribution[]
+  offerRedemptions CampaignOfferRedemption[]
 
   @@unique([businessId, id])
   @@unique([businessId, telegramId])
@@ -326,6 +339,7 @@ model Order {
   payments Payment[]
   statusHistory OrderStatusHistory[]
   campaignAttribution CampaignAttribution? @relation(fields: [businessId, campaignAttributionId], references: [businessId, id], onDelete: Restrict)
+  offerRedemption CampaignOfferRedemption?
 
   @@unique([businessId, id])
   @@unique([businessId, orderNumber])
@@ -471,6 +485,11 @@ model MarketingCampaign {
   message         String                   @db.Text
   audienceSegment MarketingAudienceSegment @default(ALL)
   promotionText   String?                  @db.VarChar(240)
+  offerType       CampaignOfferType?
+  discountValue   Decimal?                 @db.Decimal(12, 2)
+  maxDiscount     Decimal?                 @db.Decimal(12, 2)
+  maxRedemptions  Int?
+  offerValidUntil DateTime?
   status          MarketingCampaignStatus  @default(DRAFT)
   createdByUserId String
   createdAt       DateTime                 @default(now())
@@ -480,6 +499,7 @@ model MarketingCampaign {
   createdBy User     @relation("CampaignCreator", fields: [createdByUserId], references: [id], onDelete: Restrict)
   delivery MarketingCampaignDelivery?
   attributions CampaignAttribution[]
+  offerRedemptions CampaignOfferRedemption[]
 
   @@unique([businessId, id])
   @@index([businessId, status, createdAt])
@@ -570,6 +590,7 @@ model CampaignAttribution {
   delivery MarketingCampaignDelivery @relation(fields: [businessId, deliveryId], references: [businessId, id], onDelete: Cascade)
   customer Customer @relation(fields: [businessId, customerId], references: [businessId, id], onDelete: Cascade)
   orders Order[]
+  offerRedemption CampaignOfferRedemption?
 
   @@unique([businessId, id])
   @@unique([businessId, deliveryId, customerId])
@@ -613,3 +634,33 @@ model LoyaltyTransaction {
   @@index([businessId, accountId, createdAt])
   @@index([createdByUserId, createdAt])
 }
+model CampaignOfferRedemption {
+  id                    String                         @id @default(cuid())
+  businessId            String
+  campaignId            String
+  attributionId          String
+  customerId             String
+  orderId                String?
+  currency               String                         @default("USD")
+  discountAmount         Decimal                        @db.Decimal(12, 2)
+  status                 CampaignOfferRedemptionStatus  @default(RESERVED)
+  reservedAt             DateTime                       @default(now())
+  redeemedAt             DateTime?
+  releasedAt             DateTime?
+  createdAt              DateTime                       @default(now())
+  updatedAt              DateTime                       @updatedAt
+
+  business    Business           @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  campaign    MarketingCampaign  @relation(fields: [businessId, campaignId], references: [businessId, id], onDelete: Cascade)
+  attribution CampaignAttribution @relation(fields: [businessId, attributionId], references: [businessId, id], onDelete: Restrict)
+  customer    Customer           @relation(fields: [businessId, customerId], references: [businessId, id], onDelete: Cascade)
+  order       Order?             @relation(fields: [businessId, orderId], references: [businessId, id], onDelete: Restrict)
+
+  @@unique([businessId, id])
+  @@unique([businessId, campaignId, customerId])
+  @@unique([businessId, attributionId])
+  @@unique([businessId, orderId])
+  @@index([businessId, campaignId, status])
+  @@index([businessId, customerId, status])
+}
+

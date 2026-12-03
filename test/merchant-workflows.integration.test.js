@@ -123,7 +123,11 @@ test("merchant onboarding and tenant workflows persist safely in PostgreSQL", as
       method: "POST",
       url: `/api/v1/businesses/${businessA.businessId}/marketing/campaigns`,
       headers: ownerHeaders,
-      payload: { name: "Repeat customer offer", message: "Thanks for shopping with us!", audienceSegment: "ALL", promotionText: "Free coffee on your next visit" },
+      payload: {
+        name: "Repeat customer offer", message: "Thanks for shopping with us!", audienceSegment: "ALL",
+        promotionText: "Free coffee on your next visit", offerType: "PERCENT",
+        discountValue: 10, maxDiscount: 2, maxRedemptions: 5,
+      },
     });
     assert.equal(campaignResponse.statusCode, 201, campaignResponse.body);
     assert.equal(campaignResponse.json().status, "DRAFT");
@@ -167,6 +171,18 @@ test("merchant onboarding and tenant workflows persist safely in PostgreSQL", as
     assert.ok(clickRecord.clickedAt instanceof Date);
     assert.equal(clickRecord.clickCount, 1);
 
+    const eligibleOffers = await app.inject({
+      method: "GET",
+      url: `/api/v1/businesses/${businessA.businessId}/marketing/offers/eligible?customerId=${customer.id}`,
+      headers: ownerHeaders,
+    });
+    assert.equal(eligibleOffers.statusCode, 200, eligibleOffers.body);
+    assert.equal(eligibleOffers.json().length, 1);
+    assert.equal(eligibleOffers.json()[0].offerType, "PERCENT");
+    assert.equal(eligibleOffers.json()[0].discountValue, 10);
+    assert.equal(eligibleOffers.json()[0].maxDiscount, 2);
+    assert.equal(eligibleOffers.json()[0].redemptionsRemaining, 5);
+
     const duplicateCampaignSend = await app.inject({
       method: "POST",
       url: `/api/v1/businesses/${businessA.businessId}/marketing/campaigns/${campaignId}/send`,
@@ -184,13 +200,53 @@ test("merchant onboarding and tenant workflows persist safely in PostgreSQL", as
     assert.equal(campaignDelivery.recipients[0].status, "SENT");
     assert.equal(campaignDelivery.recipients[0].attempts, 1);
 
+    const reservedOfferOrder = await app.inject({
+      method: "POST", url: `/api/v1/businesses/${businessA.businessId}/orders`,
+      headers: ownerHeaders,
+      payload: { customerId: customer.id, campaignId, items: [{ productId: product.id, quantity: 2 }] },
+    });
+    assert.equal(reservedOfferOrder.statusCode, 201, reservedOfferOrder.body);
+    assert.equal(Number(reservedOfferOrder.json().subtotal), 5);
+    assert.equal(Number(reservedOfferOrder.json().discount), 0.5);
+    assert.equal(Number(reservedOfferOrder.json().total), 4.5);
+    assert.equal(reservedOfferOrder.json().currency, "KHR");
+    assert.equal(reservedOfferOrder.json().offerRedemption.status, "RESERVED");
+    assert.equal(Number(reservedOfferOrder.json().offerRedemption.discountAmount), 0.5);
+
+    const cancelReservedOffer = await app.inject({
+      method: "PATCH",
+      url: `/api/v1/businesses/${businessA.businessId}/orders/${reservedOfferOrder.json().id}/status`,
+      headers: ownerHeaders,
+      payload: { status: "CANCELED" },
+    });
+    assert.equal(cancelReservedOffer.statusCode, 200, cancelReservedOffer.body);
+    const releasedRedemption = await prisma.campaignOfferRedemption.findUnique({
+      where: { businessId_campaignId_customerId: {
+        businessId: businessA.businessId, campaignId, customerId: customer.id,
+      } },
+    });
+    assert.equal(releasedRedemption.status, "RELEASED");
+    assert.equal(releasedRedemption.orderId, null);
+
+    const eligibleAgain = await app.inject({
+      method: "GET",
+      url: `/api/v1/businesses/${businessA.businessId}/marketing/offers/eligible?customerId=${customer.id}`,
+      headers: ownerHeaders,
+    });
+    assert.equal(eligibleAgain.statusCode, 200);
+    assert.equal(eligibleAgain.json().length, 1, "a canceled order releases the customer's offer");
+
     const orderResponse = await app.inject({
       method: "POST", url: `/api/v1/businesses/${businessA.businessId}/orders`,
-      headers: ownerHeaders, payload: { customerId: customer.id, items: [{ productId: product.id, quantity: 2 }] },
+      headers: ownerHeaders,
+      payload: { customerId: customer.id, campaignId, items: [{ productId: product.id, quantity: 2 }] },
     });
     assert.equal(orderResponse.statusCode, 201, orderResponse.body);
-    assert.equal(Number(orderResponse.json().total), 5);
+    assert.equal(Number(orderResponse.json().subtotal), 5);
+    assert.equal(Number(orderResponse.json().discount), 0.5);
+    assert.equal(Number(orderResponse.json().total), 4.5);
     assert.equal(orderResponse.json().currency, "KHR");
+    assert.equal(orderResponse.json().offerRedemption.status, "RESERVED");
     assert.equal(orderResponse.json().items.length, 1);
     assert.equal(orderResponse.json().status, "PENDING");
     const openingStock = await app.inject({
@@ -222,6 +278,14 @@ test("merchant onboarding and tenant workflows persist safely in PostgreSQL", as
       if (status === "COMPLETED") completedOrder = statusChange.json();
     }
     assert.ok(completedOrder.campaignAttributionId, "clicked campaign is assigned to the completed order");
+    assert.equal(completedOrder.offerRedemption.status, "REDEEMED");
+    const redeemedOffer = await prisma.campaignOfferRedemption.findUnique({
+      where: { businessId_campaignId_customerId: {
+        businessId: businessA.businessId, campaignId, customerId: customer.id,
+      } },
+    });
+    assert.equal(redeemedOffer.status, "REDEEMED");
+    assert.equal(redeemedOffer.orderId, orderResponse.json().id);
     const campaignPerformance = await app.inject({
       method: "GET",
       url: `/api/v1/businesses/${businessA.businessId}/marketing/campaigns/${campaignId}/performance`,
@@ -234,7 +298,13 @@ test("merchant onboarding and tenant workflows persist safely in PostgreSQL", as
     assert.equal(campaignPerformance.json().convertedOrders, 1);
     assert.equal(campaignPerformance.json().conversionRate, 100);
     assert.deepEqual(campaignPerformance.json().attributedRevenueByCurrency, [
-      { currency: "KHR", revenue: 5, orderCount: 1 },
+      { currency: "KHR", revenue: 4.5, orderCount: 1 },
+    ]);
+    assert.equal(campaignPerformance.json().reservedRedemptions, 0);
+    assert.equal(campaignPerformance.json().redeemedOffers, 1);
+    assert.equal(campaignPerformance.json().releasedRedemptions, 0);
+    assert.deepEqual(campaignPerformance.json().discountsAppliedByCurrency, [
+      { currency: "KHR", discountAmount: 0.5, redemptionCount: 1 },
     ]);
     const fullOrderHistory = await prisma.orderStatusHistory.findMany({
       where: { businessId: businessA.businessId, orderId: orderResponse.json().id },
@@ -260,7 +330,7 @@ test("merchant onboarding and tenant workflows persist safely in PostgreSQL", as
     });
     assert.equal(completedSummary.statusCode, 200);
     assert.equal(completedSummary.json().completedOrderCount, 1);
-    assert.equal(completedSummary.json().completedSalesTotal, 5);
+    assert.equal(completedSummary.json().completedSalesTotal, 4.5);
 
     const crmSummary = await app.inject({
       method: "GET", url: `/api/v1/businesses/${businessA.businessId}/crm/summary`, headers: ownerHeaders,
@@ -271,7 +341,7 @@ test("merchant onboarding and tenant workflows persist safely in PostgreSQL", as
     assert.equal(crmSummary.json().newCustomers, 1);
     assert.equal(crmSummary.json().repeatCustomers, 0);
     assert.equal(crmSummary.json().neverPurchased, 0);
-    assert.deepEqual(crmSummary.json().attributedSalesByCurrency, { KHR: 5 });
+    assert.deepEqual(crmSummary.json().attributedSalesByCurrency, { KHR: 4.5 });
 
     const crmCustomers = await app.inject({
       method: "GET",
@@ -282,7 +352,7 @@ test("merchant onboarding and tenant workflows persist safely in PostgreSQL", as
     assert.equal(crmCustomers.json().length, 1);
     assert.equal(crmCustomers.json()[0].segment, "NEW");
     assert.equal(crmCustomers.json()[0].completedOrderCount, 1);
-    assert.deepEqual(crmCustomers.json()[0].lifetimeValueByCurrency, { KHR: 5 });
+    assert.deepEqual(crmCustomers.json()[0].lifetimeValueByCurrency, { KHR: 4.5 });
     assert.equal(crmCustomers.json()[0].recentPurchases.length, 1);
 
     const earnedPoints = await app.inject({
@@ -330,8 +400,8 @@ test("merchant onboarding and tenant workflows persist safely in PostgreSQL", as
     assert.equal(analytics.json().periodDays, 30);
     assert.equal(analytics.json().revenueByCurrency.length, 1);
     assert.equal(analytics.json().revenueByCurrency[0].currency, "KHR");
-    assert.equal(analytics.json().revenueByCurrency[0].revenue, 5);
-    assert.equal(analytics.json().revenueByCurrency[0].averageOrderValue, 5);
+    assert.equal(analytics.json().revenueByCurrency[0].revenue, 4.5);
+    assert.equal(analytics.json().revenueByCurrency[0].averageOrderValue, 4.5);
     assert.equal(analytics.json().customers.purchasingCustomers, 1);
     assert.equal(analytics.json().customers.repeatPurchasers, 0);
     assert.equal(analytics.json().customers.firstTimeBuyers, 1);
@@ -343,7 +413,13 @@ test("merchant onboarding and tenant workflows persist safely in PostgreSQL", as
     assert.equal(analytics.json().campaigns.convertedOrders, 1);
     assert.equal(analytics.json().campaigns.conversionRate, 100);
     assert.deepEqual(analytics.json().campaigns.attributedRevenueByCurrency, [
-      { currency: "KHR", revenue: 5, orderCount: 1 },
+      { currency: "KHR", revenue: 4.5, orderCount: 1 },
+    ]);
+    assert.equal(analytics.json().campaigns.reservedOffers, 0);
+    assert.equal(analytics.json().campaigns.redeemedOffers, 1);
+    assert.equal(analytics.json().campaigns.releasedOffers, 0);
+    assert.deepEqual(analytics.json().campaigns.discountsAppliedByCurrency, [
+      { currency: "KHR", discountAmount: 0.5, redemptionCount: 1 },
     ]);
     assert.equal(analytics.json().campaigns.revenueAttributionAvailable, true);
     assert.equal(analytics.json().loyalty.memberCount, 1);
@@ -392,11 +468,11 @@ test("merchant onboarding and tenant workflows persist safely in PostgreSQL", as
       method: "POST",
       url: `/api/v1/businesses/${businessA.businessId}/payments`,
       headers: ownerHeaders,
-      payload: { orderId: orderResponse.json().id, method: "CASH", amount: 5 },
+      payload: { orderId: orderResponse.json().id, method: "CASH", amount: 4.5 },
     });
     assert.equal(paymentResponse.statusCode, 201, paymentResponse.body);
     assert.equal(paymentResponse.json().status, "PENDING");
-    assert.equal(Number(paymentResponse.json().amount), 5);
+    assert.equal(Number(paymentResponse.json().amount), 4.5);
     assert.equal(paymentResponse.json().currency, "KHR");
     const paymentId = paymentResponse.json().id;
     const pendingPaymentHistory = await prisma.paymentStatusHistory.findMany({
@@ -546,6 +622,7 @@ test("merchant onboarding and tenant workflows persist safely in PostgreSQL", as
       // Remove dependent records in FK-safe order before deleting the tenant.
       await prisma.orderItem.deleteMany({ where: { businessId } });
       await prisma.payment.deleteMany({ where: { businessId } });
+      await prisma.campaignOfferRedemption.deleteMany({ where: { businessId } });
       await prisma.order.deleteMany({ where: { businessId } });
       await prisma.campaignAttribution.deleteMany({ where: { businessId } });
       await prisma.marketingCampaign.deleteMany({ where: { businessId } });
