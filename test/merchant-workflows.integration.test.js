@@ -626,7 +626,7 @@ test("merchant onboarding and tenant workflows persist safely in PostgreSQL", as
       data: {
         businessId: businessA.businessId, displayName: "Lapsed Customer",
         marketingOptIn: true, marketingConsentUpdatedAt: new Date(),
-        telegramId: BigInt(ownerId + 9100),
+        telegramId: BigInt(ownerId + 9200),
       },
     });
     await prisma.order.create({
@@ -671,7 +671,7 @@ test("merchant onboarding and tenant workflows persist safely in PostgreSQL", as
     assert.equal(retentionRun.json().eligibleCount, 1);
     assert.equal(retentionRun.json().sentCount, 1);
     assert.equal(sentTelegramMessages.length, 2);
-    assert.equal(sentTelegramMessages[1].chatId, ownerId + 9100);
+    assert.equal(sentTelegramMessages[1].chatId, ownerId + 9200);
     assert.match(sentTelegramMessages[1].message, /Hi Lapsed Customer, we miss you at Integration Restaurant/);
     assert.match(sentTelegramMessages[1].message, /10% off/);
     const retentionButton = sentTelegramMessages[1].extra.reply_markup.inline_keyboard[0][0];
