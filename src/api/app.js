@@ -1,6 +1,6 @@
 import Fastify from "fastify";
 import { readFile } from "node:fs/promises";
-import { randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { z } from "zod";
 import { verifyTelegramInitData, TelegramAuthError } from "../auth/telegram-init-data.js";
 import { resolveTenantContext, requireTenantRole, TenantAccessError } from "../auth/tenant-context.js";
@@ -99,7 +99,13 @@ function sendError(reply, status, error, details) {
   return reply.code(status).send({ error, ...(details ? { details } : {}) });
 }
 
-export function createApiServer({ prisma, botToken, getTelegramStatus = () => "starting" }) {
+export function createApiServer({
+  prisma,
+  botToken,
+  getTelegramStatus = () => "starting",
+  getTelegramBotUsername = () => null,
+  sendTelegramMessage = null,
+}) {
   const app = Fastify({ logger: { level: "error" }, bodyLimit: 1024 * 1024 });
 
   async function identityFromRequest(request) {
@@ -474,7 +480,7 @@ export function createApiServer({ prisma, botToken, getTelegramStatus = () => "s
   app.get("/api/v1/businesses/:businessId/customers", tenantRoute(roles.read, async ({ context, request, reply }) => {
     const q = parse(z.object({ search: z.string().trim().max(100).optional(), limit: z.coerce.number().int().min(1).max(100).default(50) }), request.query);
     if (!q) return sendError(reply, 400, "invalid_query");
-    return prisma.customer.findMany({
+    const customers = await prisma.customer.findMany({
       where: { businessId: context.businessId, ...(q.search ? { OR: [
         { displayName: { contains: q.search, mode: "insensitive" } },
         { phone: { contains: q.search } },
@@ -482,6 +488,9 @@ export function createApiServer({ prisma, botToken, getTelegramStatus = () => "s
       ] } : {}) },
       take: q.limit, orderBy: { createdAt: "desc" },
     });
+    return customers.map(({ telegramId, ...customer }) => ({
+      ...customer, telegramLinked: telegramId !== null,
+    }));
   }));
   app.post("/api/v1/businesses/:businessId/customers", tenantRoute(roles.write, async ({ request, context, reply }) => {
     const body = parse(z.object({
@@ -516,6 +525,43 @@ export function createApiServer({ prisma, botToken, getTelegramStatus = () => "s
           marketingOptIn: body.marketingOptIn,
           marketingConsentUpdatedAt: body.marketingOptIn ? new Date() : null,
         },
+      });
+    })
+  );
+  app.post("/api/v1/businesses/:businessId/customers/:customerId/telegram-link",
+    tenantRoute(roles.write, async ({ request, context, identity, reply }) => {
+      const customerId = parse(idSchema, request.params.customerId);
+      if (!customerId) return sendError(reply, 400, "invalid_request");
+      const username = String(getTelegramBotUsername() || "").replace(/^@/, "");
+      if (!username) return sendError(reply, 503, "telegram_bot_not_ready");
+      const customer = await prisma.customer.findFirst({
+        where: { id: customerId, businessId: context.businessId },
+        select: { id: true, marketingOptIn: true, telegramId: true },
+      });
+      if (!customer) return sendError(reply, 404, "customer_not_found");
+      if (!customer.marketingOptIn) return sendError(reply, 409, "marketing_consent_required");
+      if (customer.telegramId !== null) return sendError(reply, 409, "telegram_already_linked");
+
+      const actor = await prisma.user.findUnique({
+        where: { telegramId: BigInt(identity.telegramId) }, select: { id: true },
+      });
+      if (!actor) return sendError(reply, 401, "unauthorized");
+      const token = randomBytes(24).toString("base64url");
+      const tokenHash = createHash("sha256").update(token).digest("hex");
+      const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000);
+      await prisma.customerTelegramLink.create({
+        data: {
+          businessId: context.businessId,
+          customerId,
+          tokenHash,
+          expiresAt,
+          createdByUserId: actor.id,
+        },
+      });
+      return reply.code(201).send({
+        startUrl: `https://t.me/${username}?start=link_${token}`,
+        expiresAt,
+        singleUse: true,
       });
     })
   );
@@ -726,7 +772,13 @@ export function createApiServer({ prisma, botToken, getTelegramStatus = () => "s
       if (!query) return sendError(reply, 400, "invalid_query");
       return prisma.marketingCampaign.findMany({
         where: { businessId: context.businessId, ...(query.status ? { status: query.status } : {}) },
-        include: { createdBy: { select: { firstName: true, lastName: true, username: true } } },
+        include: {
+          createdBy: { select: { firstName: true, lastName: true, username: true } },
+          delivery: { select: {
+            id: true, status: true, audienceCount: true, sentCount: true,
+            failedCount: true, skippedCount: true, startedAt: true, finishedAt: true,
+          } },
+        },
         orderBy: { createdAt: "desc" },
         take: query.limit,
       });
@@ -770,9 +822,10 @@ export function createApiServer({ prisma, botToken, getTelegramStatus = () => "s
       if (!campaignId || !body) return sendError(reply, 400, "invalid_request");
       const existing = await prisma.marketingCampaign.findFirst({
         where: { id: campaignId, businessId: context.businessId },
-        select: { id: true, status: true },
+        select: { id: true, status: true, delivery: { select: { id: true } } },
       });
       if (!existing) return sendError(reply, 404, "campaign_not_found");
+      if (existing.delivery) return sendError(reply, 409, "campaign_already_delivered");
       if (existing.status === "ARCHIVED" && Object.keys(body).some((key) => key !== "status")) {
         return sendError(reply, 409, "campaign_archived");
       }
@@ -811,30 +864,215 @@ export function createApiServer({ prisma, botToken, getTelegramStatus = () => "s
           ? { id: { notIn: [...purchases.keys()] } }
           : { id: { in: customerIds } };
       const where = { businessId: context.businessId, marketingOptIn: true, ...segmentFilter };
-      const [audienceCount, recipients] = await Promise.all([
+      const linkedWhere = { ...where, telegramId: { not: null } };
+      const [audienceCount, telegramLinkedCount, recipientRows] = await Promise.all([
         prisma.customer.count({ where }),
+        prisma.customer.count({ where: linkedWhere }),
         prisma.customer.findMany({
           where,
           take: query.limit,
           orderBy: { displayName: "asc" },
           select: {
             id: true, displayName: true, firstName: true, lastName: true,
-            phone: true, email: true, marketingConsentUpdatedAt: true,
+            phone: true, email: true, marketingConsentUpdatedAt: true, telegramId: true,
           },
         }),
       ]);
+      const recipients = recipientRows.map(({ telegramId, ...customer }) => ({
+        ...customer, telegramLinked: telegramId !== null,
+      }));
       return {
         campaignId: campaign.id,
         status: campaign.status,
         audienceSegment: campaign.audienceSegment,
         optedInOnly: true,
         audienceCount,
+        telegramLinkedCount,
         recipients,
         truncated: audienceCount > recipients.length,
       };
     })
   );
 
+
+  app.get("/api/v1/businesses/:businessId/marketing/campaigns/:campaignId/delivery",
+    tenantRoute(roles.read, async ({ request, context, reply }) => {
+      const campaignId = parse(idSchema, request.params.campaignId);
+      if (!campaignId) return sendError(reply, 400, "invalid_request");
+      const delivery = await prisma.marketingCampaignDelivery.findFirst({
+        where: { businessId: context.businessId, campaignId },
+        include: {
+          startedBy: { select: { firstName: true, lastName: true, username: true } },
+          recipients: {
+            select: {
+              id: true, customerId: true, status: true, attempts: true,
+              telegramMessageId: true, lastError: true, sentAt: true,
+              customer: { select: { displayName: true, firstName: true, lastName: true } },
+            },
+            orderBy: { createdAt: "asc" },
+            take: 100,
+          },
+        },
+      });
+      if (!delivery) return sendError(reply, 404, "delivery_not_found");
+      return delivery;
+    })
+  );
+
+  app.post("/api/v1/businesses/:businessId/marketing/campaigns/:campaignId/send",
+    tenantRoute(roles.write, async ({ request, context, identity, reply }) => {
+      if (typeof sendTelegramMessage !== "function" || getTelegramStatus() !== "running") {
+        return sendError(reply, 503, "telegram_bot_not_ready");
+      }
+      const campaignId = parse(idSchema, request.params.campaignId);
+      if (!campaignId) return sendError(reply, 400, "invalid_request");
+      const campaign = await prisma.marketingCampaign.findFirst({
+        where: { id: campaignId, businessId: context.businessId },
+        include: { business: { select: { name: true } }, delivery: { select: { id: true } } },
+      });
+      if (!campaign) return sendError(reply, 404, "campaign_not_found");
+      if (campaign.status !== "DRAFT") return sendError(reply, 409, "campaign_archived");
+      if (campaign.delivery) return sendError(reply, 409, "campaign_already_delivered");
+
+      const actor = await prisma.user.findUnique({
+        where: { telegramId: BigInt(identity.telegramId) }, select: { id: true },
+      });
+      if (!actor) return sendError(reply, 401, "unauthorized");
+
+      const purchaseGroups = await prisma.order.groupBy({
+        by: ["customerId", "currency"],
+        where: { businessId: context.businessId, status: "COMPLETED", customerId: { not: null } },
+        _count: { _all: true }, _max: { createdAt: true }, _sum: { total: true },
+      });
+      const purchases = groupCustomerPurchases(purchaseGroups);
+      const segmentIds = [...purchases]
+        .filter(([, stats]) => crmSegment(stats.completedOrderCount, stats.lastPurchaseAt) === campaign.audienceSegment)
+        .map(([customerId]) => customerId);
+      const segmentFilter = campaign.audienceSegment === "ALL" ? {}
+        : campaign.audienceSegment === "NO_PURCHASE"
+          ? { id: { notIn: [...purchases.keys()] } }
+          : { id: { in: segmentIds } };
+      const recipients = await prisma.customer.findMany({
+        where: {
+          businessId: context.businessId,
+          marketingOptIn: true,
+          telegramId: { not: null },
+          ...segmentFilter,
+        },
+        select: { id: true, telegramId: true },
+        orderBy: { createdAt: "asc" },
+        take: 101,
+      });
+      if (!recipients.length) return sendError(reply, 409, "no_telegram_recipients");
+      if (recipients.length > 100) {
+        return sendError(reply, 409, "campaign_audience_too_large", {
+          limit: 100, message: "Narrow the customer segment to 100 or fewer Telegram-linked, opted-in customers.",
+        });
+      }
+
+      const delivery = await prisma.$transaction(async (tx) => {
+        const created = await tx.marketingCampaignDelivery.create({
+          data: {
+            businessId: context.businessId,
+            campaignId,
+            status: "SENDING",
+            audienceCount: recipients.length,
+            startedByUserId: actor.id,
+          },
+        });
+        await tx.campaignDeliveryRecipient.createMany({
+          data: recipients.map((customer) => ({
+            businessId: context.businessId,
+            deliveryId: created.id,
+            customerId: customer.id,
+            telegramChatId: customer.telegramId,
+          })),
+        });
+        return created;
+      }, { isolationLevel: "Serializable" });
+
+      const messageText = [
+        campaign.name,
+        campaign.message,
+        campaign.promotionText,
+        `— ${campaign.business.name}`,
+      ].filter(Boolean).join("\n\n");
+      const pending = await prisma.campaignDeliveryRecipient.findMany({
+        where: { businessId: context.businessId, deliveryId: delivery.id, status: "PENDING" },
+        orderBy: { createdAt: "asc" },
+      });
+      for (const recipient of pending) {
+        const currentCustomer = await prisma.customer.findFirst({
+          where: {
+            id: recipient.customerId,
+            businessId: context.businessId,
+            marketingOptIn: true,
+            telegramId: recipient.telegramChatId,
+          },
+          select: { id: true },
+        });
+        if (!currentCustomer) {
+          await prisma.campaignDeliveryRecipient.updateMany({
+            where: { id: recipient.id, businessId: context.businessId, status: "PENDING" },
+            data: { status: "SKIPPED", lastError: "consent_revoked_or_telegram_link_changed" },
+          });
+          continue;
+        }
+        const claimed = await prisma.campaignDeliveryRecipient.updateMany({
+          where: { id: recipient.id, businessId: context.businessId, status: "PENDING" },
+          data: { status: "SENDING", attempts: { increment: 1 } },
+        });
+        if (claimed.count !== 1) continue;
+        try {
+          const telegramResult = await sendTelegramMessage(Number(recipient.telegramChatId), messageText);
+          await prisma.campaignDeliveryRecipient.updateMany({
+            where: { id: recipient.id, businessId: context.businessId, status: "SENDING" },
+            data: {
+              status: "SENT",
+              telegramMessageId: Number.isInteger(telegramResult?.message_id) ? telegramResult.message_id : null,
+              sentAt: new Date(),
+              lastError: null,
+            },
+          });
+        } catch (error) {
+          const errorCode = error?.response?.error_code;
+          const description = String(error?.response?.description || error?.message || "telegram_send_failed")
+            .replace(/[\r\n]+/g, " ").slice(0, 240);
+          await prisma.campaignDeliveryRecipient.updateMany({
+            where: { id: recipient.id, businessId: context.businessId, status: "SENDING" },
+            data: { status: "FAILED", lastError: errorCode ? `telegram_${errorCode}: ${description}` : description },
+          });
+        }
+      }
+      const [sentCount, failedCount, skippedCount] = await Promise.all([
+        prisma.campaignDeliveryRecipient.count({ where: { businessId: context.businessId, deliveryId: delivery.id, status: "SENT" } }),
+        prisma.campaignDeliveryRecipient.count({ where: { businessId: context.businessId, deliveryId: delivery.id, status: "FAILED" } }),
+        prisma.campaignDeliveryRecipient.count({ where: { businessId: context.businessId, deliveryId: delivery.id, status: "SKIPPED" } }),
+      ]);
+      const deliveryStatus = sentCount === recipients.length ? "SENT"
+        : sentCount > 0 ? "PARTIAL"
+          : "FAILED";
+      return prisma.marketingCampaignDelivery.update({
+        where: { businessId_id: { businessId: context.businessId, id: delivery.id } },
+        data: {
+          status: deliveryStatus,
+          sentCount,
+          failedCount,
+          skippedCount,
+          finishedAt: new Date(),
+        },
+        include: {
+          recipients: {
+            select: {
+              id: true, customerId: true, status: true, attempts: true,
+              telegramMessageId: true, lastError: true, sentAt: true,
+            },
+            orderBy: { createdAt: "asc" },
+          },
+        },
+      });
+    })
+  );
   app.get("/api/v1/businesses/:businessId/loyalty/accounts",
     tenantRoute(roles.read, async ({ context, request, reply }) => {
       const query = parse(z.object({
