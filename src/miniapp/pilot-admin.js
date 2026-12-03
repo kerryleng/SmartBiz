@@ -26,6 +26,13 @@
     card.append(element("b",value),element("span",label));
     return card;
   }
+  function toDateTimeLocal(value) {
+    if (!value) return "";
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return "";
+    const local = new Date(date.getTime() - date.getTimezoneOffset() * 60000);
+    return local.toISOString().slice(0, 16);
+  }
   function renderMetrics(data) {
     const m=data.metrics, root=$("metrics"); root.replaceChildren();
     root.append(
@@ -48,6 +55,10 @@
       card.append(element("p","Interest: "+lead.preferredPlan+" · Source: "+lead.source));
       if(lead.message)card.append(element("p","Needs: "+lead.message));
       card.append(element("p","Submitted: "+new Date(lead.createdAt).toLocaleString()));
+      if (lead.assignedTo || lead.nextAction || lead.nextActionAt) {
+        const due = lead.nextActionAt ? new Date(lead.nextActionAt).toLocaleString() : "No due date";
+        card.append(element("p","Owner: "+(lead.assignedTo||"Unassigned")+" · Next action: "+(lead.nextAction||"Not set")+" · Due: "+due));
+      }
       const controls=element("div",undefined,"lead-grid");
       const statusLabel=element("label","Pipeline stage"); statusLabel.htmlFor="status-"+lead.id;
       const select=element("select");select.id="status-"+lead.id;
@@ -57,6 +68,12 @@
       ["UNSURE","FREE","PRO","PRO_PLUS"].forEach(p=>{const o=element("option",p);o.value=p;o.selected=p===lead.preferredPlan;plan.append(o);});
       const noteLabel=element("label","Internal notes");noteLabel.htmlFor="notes-"+lead.id;
       const notes=element("textarea");notes.id="notes-"+lead.id;notes.maxLength=1500;notes.placeholder="Last contact, objections, next action…";notes.value=lead.adminNotes||"";
+      const ownerLabel=element("label","Assigned owner (required before Contacted)");ownerLabel.htmlFor="owner-"+lead.id;
+      const owner=element("input");owner.id="owner-"+lead.id;owner.maxLength=120;owner.placeholder="Team member name";owner.value=lead.assignedTo||"";
+      const nextActionLabel=element("label","Next action (required before Contacted)");nextActionLabel.htmlFor="next-action-"+lead.id;
+      const nextAction=element("textarea");nextAction.id="next-action-"+lead.id;nextAction.maxLength=500;nextAction.placeholder="Specific follow-up action";nextAction.value=lead.nextAction||"";
+      const dueLabel=element("label","Follow-up due date and time");dueLabel.htmlFor="next-action-at-"+lead.id;
+      const due=element("input");due.id="next-action-at-"+lead.id;due.type="datetime-local";due.value=toDateTimeLocal(lead.nextActionAt);
       const lostLabel=element("label","Lost reason (required for Lost)");lostLabel.htmlFor="lost-"+lead.id;
       const lost=element("input");lost.id="lost-"+lead.id;lost.maxLength=500;lost.value=lead.lostReason||"";lost.placeholder="e.g. Price, timing, product fit";
       const businessLabel=element("label","SmartBiz business ID (required to mark converted)");businessLabel.htmlFor="business-"+lead.id;
@@ -65,7 +82,14 @@
       save.addEventListener("click",async()=>{
         save.disabled=true;
         try{
-          const payload={status:select.value,preferredPlan:plan.value,adminNotes:notes.value.trim()||null};
+          const payload={
+            status:select.value,
+            preferredPlan:plan.value,
+            adminNotes:notes.value.trim()||null,
+            assignedTo:owner.value.trim()||null,
+            nextAction:nextAction.value.trim()||null,
+            nextActionAt:due.value?new Date(due.value).toISOString():null,
+          };
           if(select.value==="LOST"||lost.value.trim())payload.lostReason=lost.value.trim()||null;
           if(select.value==="CONVERTED"||business.value.trim())payload.merchantBusinessId=business.value.trim()||null;
           await api("/api/v1/platform/pilot/leads/"+encodeURIComponent(lead.id),{method:"PATCH",body:JSON.stringify(payload)});
@@ -74,7 +98,7 @@
         }catch(error){$("status").textContent=error.message;}
         finally{save.disabled=false;}
       });
-      controls.append(statusLabel,select,planLabel,plan,noteLabel,notes,lostLabel,lost,businessLabel,business,save);
+      controls.append(statusLabel,select,planLabel,plan,noteLabel,notes,ownerLabel,owner,nextActionLabel,nextAction,dueLabel,due,lostLabel,lost,businessLabel,business,save);
       card.append(controls);
       (lead.activities||[]).forEach((activity)=>{
         card.append(element("p",activity.newStatus+" · "+new Date(activity.createdAt).toLocaleString()+(activity.note?" · "+activity.note:""),"muted"));

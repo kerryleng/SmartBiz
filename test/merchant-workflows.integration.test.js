@@ -166,15 +166,36 @@ test("merchant onboarding and tenant workflows persist safely in PostgreSQL", as
     assert.ok(pilotDashboard.json().metrics.total >= 1);
     assert.equal(pilotDashboard.json().metrics.new >= 1, true);
 
+    const missingFollowUp = await app.inject({
+      method: "PATCH",
+      url: "/api/v1/platform/pilot/leads/" + pilotLeadId,
+      headers: { "x-smartbiz-pilot-admin-key": "integration-pilot-secret" },
+      payload: { status: "CONTACTED" },
+    });
+    assert.equal(missingFollowUp.statusCode, 400);
+    assert.equal(missingFollowUp.json().error, "pilot_follow_up_required");
+
+    const followUpAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
     for (const status of ["CONTACTED", "DEMO_SCHEDULED", "PILOT_ACTIVE"]) {
+      const payload = { status };
+      if (status === "CONTACTED") {
+        payload.assignedTo = "Pilot Operations";
+        payload.nextAction = "Call merchant to confirm the demo time";
+        payload.nextActionAt = followUpAt;
+      }
       const updatedLead = await app.inject({
         method: "PATCH",
         url: "/api/v1/platform/pilot/leads/" + pilotLeadId,
         headers: { "x-smartbiz-pilot-admin-key": "integration-pilot-secret" },
-        payload: { status },
+        payload,
       });
       assert.equal(updatedLead.statusCode, 200, updatedLead.body);
       assert.equal(updatedLead.json().status, status);
+      if (status === "CONTACTED") {
+        assert.equal(updatedLead.json().assignedTo, "Pilot Operations");
+        assert.equal(updatedLead.json().nextAction, "Call merchant to confirm the demo time");
+        assert.equal(new Date(updatedLead.json().nextActionAt).toISOString(), followUpAt);
+      }
     }
     const freeBusinessConversion = await app.inject({
       method: "PATCH",

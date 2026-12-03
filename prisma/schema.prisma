@@ -792,6 +792,9 @@ model MerchantPilotLead {
   message             String?
   adminNotes          String?
   lostReason          String?
+  assignedTo          String?
+  nextAction           String?
+  nextActionAt         DateTime?
   merchantBusinessId  String?
   contactedAt         DateTime?
   demoScheduledAt     DateTime?
@@ -806,6 +809,7 @@ model MerchantPilotLead {
 
   @@index([status, createdAt])
   @@index([preferredPlan, status])
+  @@index([nextActionAt, status])
   @@index([phone])
   @@index([merchantBusinessId])
 }

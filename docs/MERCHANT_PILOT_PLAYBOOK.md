@@ -67,7 +67,7 @@ After 20–30 qualified inquiries:
 
 ## Operating rhythm
 
-Review the Pilot Desk at least twice a week. Every lead must have an owner, a next action and an updated stage. Review pilot feedback weekly. Share an anonymized cohort scorecard; do not circulate personal contact details outside the pilot team.
+Review the Pilot Desk at least twice a week. Every active lead must have an assigned owner and a specific next action before it moves to Contacted; add a due date when a timed follow-up is needed. Review pilot feedback weekly. Share an anonymized cohort scorecard; do not circulate personal contact details outside the pilot team.
 
 ## Privacy
 

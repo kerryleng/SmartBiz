@@ -826,12 +826,24 @@ export function createApiServer({
       preferredPlan: z.enum(["FREE", "PRO", "PRO_PLUS", "UNSURE"]).optional(),
       adminNotes: z.string().trim().max(1500).nullable().optional(),
       lostReason: z.string().trim().max(500).nullable().optional(),
+      assignedTo: z.string().trim().max(120).nullable().optional(),
+      nextAction: z.string().trim().max(500).nullable().optional(),
+      nextActionAt: z.string().trim().max(40).nullable().optional().refine(
+        (value) => value === undefined || value === null || (!Number.isNaN(Date.parse(value)) && value.includes("T")),
+        "nextActionAt must be an ISO datetime",
+      ),
       merchantBusinessId: idSchema.nullable().optional(),
     }).strict().refine((value) => Object.keys(value).length > 0), request.body);
     if (!leadId || !body) return sendError(reply, 400, "invalid_pilot_update");
     const current = await prisma.merchantPilotLead.findUnique({ where: { id: leadId } });
     if (!current) return sendError(reply, 404, "pilot_lead_not_found");
     const nextStatus = body.status || current.status;
+    const assignedTo = body.assignedTo === undefined ? current.assignedTo : body.assignedTo;
+    const nextAction = body.nextAction === undefined ? current.nextAction : body.nextAction;
+    if (["CONTACTED", "DEMO_SCHEDULED", "PILOT_ACTIVE"].includes(nextStatus)
+      && (!assignedTo?.trim() || !nextAction?.trim())) {
+      return sendError(reply, 400, "pilot_follow_up_required");
+    }
     const transitions = {
       NEW: ["CONTACTED", "DEMO_SCHEDULED", "LOST"],
       CONTACTED: ["DEMO_SCHEDULED", "PILOT_ACTIVE", "LOST"],
@@ -870,6 +882,9 @@ export function createApiServer({
       ...(body.preferredPlan ? { preferredPlan: body.preferredPlan } : {}),
       ...(body.adminNotes !== undefined ? { adminNotes: body.adminNotes } : {}),
       ...(body.lostReason !== undefined ? { lostReason: body.lostReason } : {}),
+      ...(body.assignedTo !== undefined ? { assignedTo: body.assignedTo } : {}),
+      ...(body.nextAction !== undefined ? { nextAction: body.nextAction } : {}),
+      ...(body.nextActionAt !== undefined ? { nextActionAt: body.nextActionAt ? new Date(body.nextActionAt) : null } : {}),
       ...(body.merchantBusinessId !== undefined ? { merchantBusinessId: body.merchantBusinessId } : {}),
       ...(body.status === "CONTACTED" && !current.contactedAt ? { contactedAt: now } : {}),
       ...(body.status === "DEMO_SCHEDULED" ? { demoScheduledAt: now } : {}),
@@ -878,15 +893,21 @@ export function createApiServer({
       ...(body.status === "LOST" ? { lostAt: now } : {}),
       ...(body.status === "CONTACTED" ? { lostAt: null, lostReason: null } : {}),
     };
+    const followUpNotes = [
+      body.assignedTo !== undefined ? "Owner: " + (body.assignedTo || "unassigned") : null,
+      body.nextAction !== undefined ? "Next action: " + (body.nextAction || "cleared") : null,
+      body.nextActionAt !== undefined ? "Follow-up due: " + (body.nextActionAt || "cleared") : null,
+    ].filter(Boolean);
     const updated = await prisma.$transaction(async (tx) => {
       const lead = await tx.merchantPilotLead.update({ where: { id: leadId }, data });
-      if (body.status && body.status !== current.status) {
+      if ((body.status && body.status !== current.status) || followUpNotes.length) {
+        const activityNotes = [body.lostReason || body.adminNotes || null, ...followUpNotes].filter(Boolean);
         await tx.merchantPilotActivity.create({
           data: {
             leadId,
             previousStatus: current.status,
-            newStatus: body.status,
-            note: body.lostReason || body.adminNotes || null,
+            newStatus: body.status || current.status,
+            note: activityNotes.join(" · ") || null,
             actor: "pilot-admin",
           },
         });
