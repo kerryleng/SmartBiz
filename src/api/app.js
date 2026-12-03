@@ -51,6 +51,29 @@ export function createApiServer({ prisma, botToken, getTelegramStatus = () => "s
         request.log.error({ err: error }, "Tenant authorization failed");
         return sendError(reply, 503, "service_unavailable");
       }
+      let subscription;
+      try {
+        subscription = await prisma.subscription.findUnique({
+          where: { businessId },
+          include: { plan: { select: { id: true, code: true, name: true, entitlements: true } } },
+        });
+      } catch (error) {
+        request.log.error({ err: error }, "Subscription lookup failed");
+        return sendError(reply, 503, "service_unavailable");
+      }
+      if (!subscription || !["ACTIVE", "TRIALING"].includes(subscription.status)) {
+        return sendError(reply, 402, "subscription_inactive", {
+          status: subscription?.status ?? "MISSING",
+          action: "renew_or_contact_support",
+        });
+      }
+      const entitlements = subscription.plan?.entitlements;
+      if (!entitlements || typeof entitlements !== "object" || Array.isArray(entitlements)) {
+        request.log.error({ businessId }, "Plan entitlements are not configured correctly");
+        return sendError(reply, 503, "plan_configuration_error");
+      }
+      context.subscription = subscription;
+      context.entitlements = entitlements;
       try {
         return await handler({ request, reply, context, identity });
       } catch (error) {
@@ -130,6 +153,19 @@ export function createApiServer({ prisma, botToken, getTelegramStatus = () => "s
     });
     return reply.code(201).send(result);
   });
+
+  app.get("/api/v1/businesses/:businessId/subscription", tenantRoute(roles.read, async ({ context }) => ({
+    status: context.subscription.status,
+    plan: {
+      code: context.subscription.plan.code,
+      name: context.subscription.plan.name,
+      entitlements: context.entitlements,
+    },
+    billingInterval: context.subscription.billingInterval,
+    currentPeriodEnd: context.subscription.currentPeriodEnd,
+    cancelAtPeriodEnd: context.subscription.cancelAtPeriodEnd,
+    earlyAdopter: context.subscription.earlyAdopter,
+  })));
 
   app.get("/api/v1/businesses/:businessId/profile", tenantRoute(roles.read, async ({ context }) => {
     return prisma.business.findFirst({
