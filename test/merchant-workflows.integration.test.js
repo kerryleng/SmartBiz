@@ -45,6 +45,8 @@ test("merchant onboarding and tenant workflows persist safely in PostgreSQL", as
     botToken: token,
     getTelegramStatus: () => "running",
     getTelegramBotUsername: () => "SmartBizIntegrationBot",
+    billingAdminToken: "integration-billing-secret",
+    billingPaymentInstructions: "Test bank transfer instructions",
     trackingBaseUrl: "https://smartbiz-staging.onrender.com",
     sendTelegramMessage: mockTelegramSender,
     runRetentionAutomation: retentionRunner.runAutomationById,
@@ -78,6 +80,19 @@ test("merchant onboarding and tenant workflows persist safely in PostgreSQL", as
     assert.equal(otherOnboard.statusCode, 201, otherOnboard.body);
     const businessB = otherOnboard.json();
     createdBusinessIds.push(businessB.businessId);
+
+    const freeCrmBlocked = await app.inject({
+      method: "GET", url: "/api/v1/businesses/" + businessB.businessId + "/crm/summary", headers: otherHeaders,
+    });
+    assert.equal(freeCrmBlocked.statusCode, 402);
+    assert.equal(freeCrmBlocked.json().error, "feature_not_in_plan");
+
+    // Verify Free onboarding first, then upgrade the test merchant to exercise Pro+ modules.
+    const proPlusPlan = await prisma.plan.findUnique({ where: { code: "PRO_PLUS" } });
+    await prisma.subscription.update({
+      where: { businessId: businessA.businessId },
+      data: { planId: proPlusPlan.id, status: "ACTIVE" },
+    });
 
     const staffUser = await prisma.user.create({ data: { telegramId: BigInt(staffId), firstName: "Staff" } });
     await prisma.businessMember.create({

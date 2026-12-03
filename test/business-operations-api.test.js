@@ -23,7 +23,7 @@ function basePrisma(role = "OWNER") {
     }) },
     subscription: { findUnique: async () => ({
       status: "ACTIVE",
-      plan: { id: "plan-free", code: "FREE", name: "Free", entitlements: { tier: "FREE", featureFlags: [], limits: {} } },
+      plan: { id: "plan-test", code: "PRO_PLUS", name: "Pro+", entitlements: { tier: "PRO_PLUS", featureFlags: ["crm", "marketing_campaigns", "loyalty", "analytics", "retention_automation"], limits: { products: 100, customers: 100, campaignsPerMonth: 100 } } },
     }) },
   };
 }
