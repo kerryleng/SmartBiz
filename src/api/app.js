@@ -549,7 +549,7 @@ export function createApiServer({
     const phoneLink = safePhone
       ? '<a class="button button-primary" href="tel:' + escapeHtml(safePhone) + '">' + escapeHtml(presentation.contactLabel) + '</a>'
       : "";
-    const joinLink = '<a class="button button-outline" href="/join/' + encodeURIComponent(slug) + '">Join loyalty</a>';
+    const joinLink = '<a class="button button-outline" href="/join/' + encodeURIComponent(slug) + '">Join with Telegram</a>';
     const address = business.address
       ? '<span class="detail-item"><span class="detail-icon">⌖</span>' + escapeHtml(business.address) + '</span>'
       : "";

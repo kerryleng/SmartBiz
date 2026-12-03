@@ -394,7 +394,7 @@
       const status = node("select"); status.id = "product-status"; status.name = "status";
       [["DRAFT","Draft"],["ACTIVE","Active"]].forEach(([value,label]) => { const option=node("option",label); option.value=value; status.append(option); });
       form.append(statusLabel,status);
-      const trackLabel = node("label", state.business.type === "RESTAURANT" ? "Track stock for this menu item" : "Track inventory for this item");
+      const trackLabel = node("label", state.business.type === "RESTAURANT" ? "Track stock for this menu item" : state.business.type === "CLINIC" ? "Track stock for this service" : "Track inventory for this product");
       trackLabel.htmlFor = "product-track-inventory";
       const trackInventory = node("input"); trackInventory.id = "product-track-inventory";
       trackInventory.name = "trackInventory"; trackInventory.type = "checkbox";
