@@ -359,6 +359,11 @@ export function createApiServer({ prisma, botToken, getTelegramStatus = () => "s
     }).strict(), request.body);
     if (!body) return sendError(reply, 400, "invalid_request");
     const created = await prisma.$transaction(async (tx) => {
+      const business = await tx.business.findUnique({
+        where: { id: context.businessId },
+        select: { currency: true },
+      });
+      if (!business) throw Object.assign(new Error("Business not found."), { code: "P2003" });
       if (body.customerId) {
         const customer = await tx.customer.findFirst({ where: { id: body.customerId, businessId: context.businessId }, select: { id: true } });
         if (!customer) throw Object.assign(new Error("Invalid customer"), { code: "P2003" });
@@ -385,7 +390,7 @@ export function createApiServer({ prisma, botToken, getTelegramStatus = () => "s
             ? { connect: { businessId_id: { businessId: context.businessId, id: body.customerId } } }
             : undefined,
           customerNote: body.customerNote,
-          orderNumber, subtotal: subtotal.toFixed(2), discount: "0.00", total: subtotal.toFixed(2),
+          orderNumber, currency: business.currency, subtotal: subtotal.toFixed(2), discount: "0.00", total: subtotal.toFixed(2),
           statusHistory: {
             create: {
               previousStatus: null,
