@@ -157,6 +157,18 @@ test("serves Mini App client which sends Telegram initData in authorization head
   assert.ok(response.body.includes("inventory/adjustments"));
   assert.ok(response.body.includes("inventory/movements"));
   assert.ok(response.body.includes("Track inventory for this product"));
+  assert.ok(response.body.includes("/media/config"));
+  assert.ok(response.body.includes("product-photo-section"));
+  assert.ok(response.body.includes("Choose photo from device"));
+  assert.ok(response.body.includes("Photo storage is not connected yet"));
+  assert.ok(response.body.includes("/media/upload"));
+  assert.ok(response.body.includes("Remove current photo"));
+  assert.ok(response.body.includes("Edit"));
+  assert.ok(response.body.includes("Rename category"));
+  assert.ok(response.body.includes('"Move " + category.name + " up"'));
+  assert.ok(response.body.includes("category-management-actions"));
+  assert.ok(response.body.includes("state.editingProductId"));
+  assert.ok(response.body.includes("ARCHIVED"));
   assert.ok(response.body.includes("Low-stock alert"));
   assert.ok(response.body.includes("lowStockAt"));
   assert.ok(response.body.includes("Recent stock movements"));

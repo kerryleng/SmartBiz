@@ -10,6 +10,9 @@ const nameSchema = z.string().trim().min(1).max(160);
 const moneySchema = z.coerce.number().finite().min(0).max(100000000);
 const quantitySchema = z.coerce.number().finite().min(0).max(100000000);
 const CRM_RECENCY_DAYS = 30;
+
+const IMAGE_UPLOAD_MAX_BYTES = 8 * 1024 * 1024;
+const IMAGE_CONTENT_TYPES = ["image/jpeg", "image/png", "image/webp"];
 const crmSegments = ["ALL", "NEW", "REPEAT", "AT_RISK", "NO_PURCHASE"];
 
 function crmSegment(completedOrderCount, lastPurchaseAt, now = Date.now()) {
@@ -138,8 +141,21 @@ export function createApiServer({
   billingAdminToken = null,
   billingPaymentInstructions = null,
   pilotAdminToken = null,
+  imageStorage = null,
 }) {
-  const app = Fastify({ logger: { level: "error" }, bodyLimit: 1024 * 1024 });
+  const imageStorageConfig = imageStorage || {
+    cloudName: process.env.CLOUDINARY_CLOUD_NAME || "",
+    apiKey: process.env.CLOUDINARY_API_KEY || "",
+    apiSecret: process.env.CLOUDINARY_API_SECRET || "",
+  };
+  const imageStorageConfigured = () =>
+    /^[a-z0-9-]{1,64}$/i.test(imageStorageConfig.cloudName || "")
+    && Boolean(imageStorageConfig.apiKey && imageStorageConfig.apiSecret);
+  const app = Fastify({ logger: { level: "error" }, bodyLimit: IMAGE_UPLOAD_MAX_BYTES });
+  for (const contentType of IMAGE_CONTENT_TYPES) {
+    app.addContentTypeParser(contentType, { parseAs: "buffer", bodyLimit: IMAGE_UPLOAD_MAX_BYTES },
+      (_request, body, done) => done(null, body));
+  }
   let publicTrackingOrigin = null;
   try {
     const parsedTrackingUrl = new URL(trackingBaseUrl);
@@ -642,7 +658,7 @@ export function createApiServer({
     const html = await readFile(new URL("../miniapp/index.html", import.meta.url), "utf8");
     return reply
       .header("Cache-Control", "no-store")
-      .header("Content-Security-Policy", "default-src 'self'; script-src 'self' https://telegram.org; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data: https:")
+      .header("Content-Security-Policy", "default-src 'self'; script-src 'self' https://telegram.org; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data: https: blob:")
       .type("text/html; charset=utf-8")
       .send(html);
   });
@@ -1505,13 +1521,137 @@ export function createApiServer({
       select: { id: true, name: true, type: true, phone: true, email: true, address: true, currency: true, timezone: true } });
   }));
 
+  app.get("/api/v1/businesses/:businessId/media/config", tenantRoute(roles.read, async () => ({
+    enabled: imageStorageConfigured(),
+    maxFileBytes: IMAGE_UPLOAD_MAX_BYTES,
+    acceptedTypes: IMAGE_CONTENT_TYPES,
+    provider: "cloudinary",
+  })));
+
+  app.post("/api/v1/businesses/:businessId/media/upload", {
+    bodyLimit: IMAGE_UPLOAD_MAX_BYTES,
+  }, tenantRoute(roles.write, async ({ request, context, reply }) => {
+    if (!imageStorageConfigured()) {
+      return sendError(reply, 503, "image_storage_not_configured");
+    }
+    const contentType = String(request.headers["content-type"] || "").split(";")[0].toLowerCase();
+    const file = request.body;
+    if (!IMAGE_CONTENT_TYPES.includes(contentType) || !Buffer.isBuffer(file)
+      || file.length < 1 || file.length > IMAGE_UPLOAD_MAX_BYTES) {
+      return sendError(reply, 400, "invalid_image_upload");
+    }
+    const extension = ({ "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp" })[contentType];
+    const folder = "smartbiz/" + context.businessId + "/catalog";
+    const publicId = randomUUID();
+    const timestamp = Math.floor(Date.now() / 1000);
+    const params = {
+      folder,
+      overwrite: "false",
+      public_id: publicId,
+      timestamp: String(timestamp),
+    };
+    const signatureBase = Object.keys(params).sort().map((key) => String(key) + "=" + String(params[key])).join("&");
+    const signature = createHash("sha1")
+      .update(signatureBase + imageStorageConfig.apiSecret)
+      .digest("hex");
+    const uploadBody = new FormData();
+    uploadBody.append("file", new Blob([file], { type: contentType }), "catalog-image." + extension);
+    uploadBody.append("api_key", imageStorageConfig.apiKey);
+    uploadBody.append("timestamp", String(timestamp));
+    uploadBody.append("signature", signature);
+    uploadBody.append("folder", folder);
+    uploadBody.append("public_id", publicId);
+    uploadBody.append("overwrite", "false");
+    let cloudinaryResponse;
+    try {
+      cloudinaryResponse = await fetch(
+        "https://api.cloudinary.com/v1_1/" + imageStorageConfig.cloudName + "/image/upload",
+        { method: "POST", body: uploadBody },
+      );
+    } catch {
+      return sendError(reply, 502, "image_storage_unavailable");
+    }
+    if (!cloudinaryResponse.ok) return sendError(reply, 502, "image_upload_failed");
+    let uploaded;
+    try { uploaded = await cloudinaryResponse.json(); }
+    catch { return sendError(reply, 502, "image_upload_failed"); }
+    let imageUrl;
+    try {
+      const parsed = new URL(uploaded.secure_url);
+      if (parsed.protocol !== "https:" || parsed.hostname !== "res.cloudinary.com"
+        || !parsed.pathname.startsWith("/" + imageStorageConfig.cloudName + "/image/upload/")) {
+        return sendError(reply, 502, "invalid_image_storage_response");
+      }
+      imageUrl = parsed.toString();
+    } catch {
+      return sendError(reply, 502, "invalid_image_storage_response");
+    }
+    return reply.code(201).send({ imageUrl, provider: "cloudinary" });
+  }));
+
   app.get("/api/v1/businesses/:businessId/categories", tenantRoute(roles.read, async ({ context }) =>
     prisma.category.findMany({ where: { businessId: context.businessId, isActive: true }, orderBy: [{ sortOrder: "asc" }, { name: "asc" }] })
   ));
   app.post("/api/v1/businesses/:businessId/categories", tenantRoute(roles.write, async ({ request, context, reply }) => {
     const body = parse(z.object({ name: nameSchema, sortOrder: z.number().int().min(0).max(100000).default(0) }).strict(), request.body);
     if (!body) return sendError(reply, 400, "invalid_request");
+    const duplicate = await prisma.category.findFirst({
+      where: { businessId: context.businessId, name: body.name },
+      select: { id: true },
+    });
+    if (duplicate) return sendError(reply, 409, "category_name_exists");
     return reply.code(201).send(await prisma.category.create({ data: { ...body, businessId: context.businessId } }));
+  }));
+
+  app.patch("/api/v1/businesses/:businessId/categories/:categoryId", tenantRoute(roles.write, async ({ request, context, reply }) => {
+    const params = parse(z.object({ categoryId: idSchema }).strict(), request.params);
+    const body = parse(z.object({
+      name: nameSchema.optional(),
+      sortOrder: z.number().int().min(0).max(100000).optional(),
+    }).strict().refine((value) => Object.keys(value).length > 0), request.body);
+    if (!params || !body) return sendError(reply, 400, "invalid_request");
+    const current = await prisma.category.findFirst({
+      where: { id: params.categoryId, businessId: context.businessId, isActive: true },
+      select: { id: true, name: true, sortOrder: true },
+    });
+    if (!current) return sendError(reply, 404, "category_not_found");
+    if (body.name && body.name !== current.name) {
+      const duplicate = await prisma.category.findFirst({
+        where: { businessId: context.businessId, name: body.name },
+        select: { id: true },
+      });
+      if (duplicate) return sendError(reply, 409, "category_name_exists");
+    }
+    const updated = await prisma.category.updateMany({
+      where: { id: params.categoryId, businessId: context.businessId, isActive: true },
+      data: body,
+    });
+    if (!updated.count) return sendError(reply, 404, "category_not_found");
+    return prisma.category.findFirst({
+      where: { id: params.categoryId, businessId: context.businessId },
+    });
+  }));
+
+  app.delete("/api/v1/businesses/:businessId/categories/:categoryId", tenantRoute(roles.write, async ({ request, context, reply }) => {
+    const params = parse(z.object({ categoryId: idSchema }).strict(), request.params);
+    if (!params) return sendError(reply, 400, "invalid_request");
+    const category = await prisma.category.findFirst({
+      where: { id: params.categoryId, businessId: context.businessId, isActive: true },
+      select: { id: true },
+    });
+    if (!category) return sendError(reply, 404, "category_not_found");
+    const assignedProducts = await prisma.product.count({
+      where: { businessId: context.businessId, categoryId: params.categoryId },
+    });
+    if (assignedProducts > 0) {
+      return sendError(reply, 409, "category_has_products", { assignedProducts });
+    }
+    const archived = await prisma.category.updateMany({
+      where: { id: params.categoryId, businessId: context.businessId, isActive: true },
+      data: { isActive: false },
+    });
+    if (!archived.count) return sendError(reply, 404, "category_not_found");
+    return reply.code(204).send();
   }));
 
   app.get("/api/v1/businesses/:businessId/products", tenantRoute(roles.read, async ({ context, request, reply }) => {
@@ -1533,6 +1673,13 @@ export function createApiServer({
       trackInventory: z.boolean().default(false),
     }).strict(), request.body);
     if (!body) return sendError(reply, 400, "invalid_request");
+    if (body.categoryId) {
+      const category = await prisma.category.findFirst({
+        where: { id: body.categoryId, businessId: context.businessId, isActive: true },
+        select: { id: true },
+      });
+      if (!category) return sendError(reply, 400, "invalid_category");
+    }
     const productLimit = context.entitlements.limits.products;
     if (typeof productLimit === "number" && typeof prisma.product.count === "function" && await prisma.product.count({ where: { businessId: context.businessId } }) >= productLimit) {
       return sendError(reply, 402, "plan_limit_reached", { limit: "products", value: productLimit, action: "upgrade_plan" });
@@ -1540,6 +1687,44 @@ export function createApiServer({
     return reply.code(201).send(await prisma.product.create({
       data: { ...body, businessId: context.businessId, price: body.price.toFixed(2) },
     }));
+  }));
+
+  app.patch("/api/v1/businesses/:businessId/products/:productId", tenantRoute(roles.write, async ({ request, context, reply }) => {
+    const params = parse(z.object({ productId: idSchema }).strict(), request.params);
+    const body = parse(z.object({
+      name: nameSchema.optional(),
+      description: z.string().max(2000).nullable().optional(),
+      categoryId: idSchema.nullable().optional(),
+      sku: z.string().trim().max(80).nullable().optional(),
+      price: moneySchema.optional(),
+      imageUrl: z.string().url().max(2048).nullable().optional(),
+      status: z.enum(["DRAFT", "ACTIVE", "ARCHIVED"]).optional(),
+      trackInventory: z.boolean().optional(),
+    }).strict().refine((value) => Object.keys(value).length > 0), request.body);
+    if (!params || !body) return sendError(reply, 400, "invalid_request");
+    const current = await prisma.product.findFirst({
+      where: { id: params.productId, businessId: context.businessId },
+      select: { id: true },
+    });
+    if (!current) return sendError(reply, 404, "product_not_found");
+    if (body.categoryId) {
+      const category = await prisma.category.findFirst({
+        where: { id: body.categoryId, businessId: context.businessId, isActive: true },
+        select: { id: true },
+      });
+      if (!category) return sendError(reply, 400, "invalid_category");
+    }
+    const data = { ...body };
+    if (Object.hasOwn(data, "price")) data.price = data.price.toFixed(2);
+    const updated = await prisma.product.updateMany({
+      where: { id: params.productId, businessId: context.businessId },
+      data,
+    });
+    if (!updated.count) return sendError(reply, 404, "product_not_found");
+    return prisma.product.findFirst({
+      where: { id: params.productId, businessId: context.businessId },
+      include: { category: { select: { id: true, name: true } } },
+    });
   }));
 
   // CRM uses completed orders as purchases; pending and canceled orders do not

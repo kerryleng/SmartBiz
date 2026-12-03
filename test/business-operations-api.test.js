@@ -1624,3 +1624,225 @@ test("analytics validates reporting periods and remains readable to staff", asyn
   assert.equal(allowed.json().campaigns.revenueAttributionAvailable, true);
   await app.close();
 });
+
+
+test("product media capability is tenant-authenticated and clearly reports missing storage configuration", async () => {
+  const prisma = basePrisma();
+  const app = createApiServer({ prisma, botToken: token });
+  const config = await app.inject({
+    method: "GET", url: "/api/v1/businesses/tenant-one/media/config", headers,
+  });
+  assert.equal(config.statusCode, 200);
+  assert.equal(config.json().enabled, false);
+  assert.equal(config.json().maxFileBytes, 8 * 1024 * 1024);
+  const upload = await app.inject({
+    method: "POST", url: "/api/v1/businesses/tenant-one/media/upload",
+    headers: { ...headers, "content-type": "image/png" },
+    payload: Buffer.from("small-test-image"),
+  });
+  assert.equal(upload.statusCode, 503);
+  assert.equal(upload.json().error, "image_storage_not_configured");
+  await app.close();
+});
+
+test("product image upload proxies the file to configured storage without exposing the storage secret", async () => {
+  const prisma = basePrisma();
+  const originalFetch = globalThis.fetch;
+  let capturedForm;
+  globalThis.fetch = async (url, options) => {
+    assert.equal(url, "https://api.cloudinary.com/v1_1/demo-cloud/image/upload");
+    assert.equal(options.method, "POST");
+    capturedForm = options.body;
+    return {
+      ok: true,
+      json: async () => ({
+        secure_url: "https://res.cloudinary.com/demo-cloud/image/upload/v1/smartbiz/tenant-one/catalog/photo.png",
+      }),
+    };
+  };
+  const app = createApiServer({
+    prisma,
+    botToken: token,
+    imageStorage: { cloudName: "demo-cloud", apiKey: "public-key", apiSecret: "private-secret" },
+  });
+  try {
+    const response = await app.inject({
+      method: "POST",
+      url: "/api/v1/businesses/tenant-one/media/upload",
+      headers: { ...headers, "content-type": "image/png" },
+      payload: Buffer.from("small-test-image"),
+    });
+    assert.equal(response.statusCode, 201);
+    assert.equal(response.json().imageUrl, "https://res.cloudinary.com/demo-cloud/image/upload/v1/smartbiz/tenant-one/catalog/photo.png");
+    assert.equal(response.body.includes("private-secret"), false);
+    assert.ok(capturedForm instanceof FormData);
+    assert.equal(capturedForm.get("api_key"), "public-key");
+    assert.equal(capturedForm.get("folder"), "smartbiz/tenant-one/catalog");
+    assert.equal(capturedForm.get("overwrite"), "false");
+  } finally {
+    globalThis.fetch = originalFetch;
+    await app.close();
+  }
+});
+
+test("product update validates category ownership and persists edited fields tenant-scoped", async () => {
+  const prisma = basePrisma();
+  let updateArgs;
+  let findCount = 0;
+  prisma.category = { findFirst: async ({ where }) => {
+    assert.equal(where.businessId, "tenant-one");
+    return where.id === "category-a" ? { id: "category-a" } : null;
+  } };
+  prisma.product = {
+    findFirst: async ({ where }) => {
+      assert.deepEqual(where, { id: "product-a", businessId: "tenant-one" });
+      findCount += 1;
+      return findCount === 1 ? { id: "product-a" } : {
+        id: "product-a", businessId: "tenant-one", name: "Updated Latte",
+        price: "4.25", imageUrl: "https://res.cloudinary.com/demo/image/upload/photo.jpg",
+        category: { id: "category-a", name: "Drinks" },
+      };
+    },
+    updateMany: async (args) => { updateArgs = args; return { count: 1 }; },
+  };
+  const app = createApiServer({ prisma, botToken: token });
+  const response = await app.inject({
+    method: "PATCH",
+    url: "/api/v1/businesses/tenant-one/products/product-a",
+    headers,
+    payload: { name: "Updated Latte", price: 4.25, categoryId: "category-a" },
+  });
+  assert.equal(response.statusCode, 200);
+  assert.equal(response.json().name, "Updated Latte");
+  assert.deepEqual(updateArgs.where, { id: "product-a", businessId: "tenant-one" });
+  assert.deepEqual(updateArgs.data, { name: "Updated Latte", price: "4.25", categoryId: "category-a" });
+  await app.close();
+});
+
+test("product update rejects products outside the authenticated tenant", async () => {
+  const prisma = basePrisma();
+  let updateCalled = false;
+  prisma.product = {
+    findFirst: async ({ where }) => {
+      assert.deepEqual(where, { id: "another-tenant-product", businessId: "tenant-one" });
+      return null;
+    },
+    updateMany: async () => { updateCalled = true; return { count: 1 }; },
+  };
+  const app = createApiServer({ prisma, botToken: token });
+  const response = await app.inject({
+    method: "PATCH",
+    url: "/api/v1/businesses/tenant-one/products/another-tenant-product",
+    headers,
+    payload: { name: "Hijacked" },
+  });
+  assert.equal(response.statusCode, 404);
+  assert.equal(updateCalled, false);
+  await app.close();
+});
+
+test("category rename and reorder are scoped to the authenticated business", async () => {
+  const prisma = basePrisma();
+  let updateArgs;
+  let findCount = 0;
+  prisma.category = {
+    findFirst: async ({ where }) => {
+      findCount += 1;
+      if (findCount === 1) {
+        assert.deepEqual(where, { id: "category-a", businessId: "tenant-one", isActive: true });
+        return { id: "category-a", name: "Coffee", sortOrder: 0 };
+      }
+      if (findCount === 2) {
+        assert.deepEqual(where, { businessId: "tenant-one", name: "Hot Drinks", isActive: true });
+        return null;
+      }
+      return { id: "category-a", businessId: "tenant-one", name: "Hot Drinks", sortOrder: 2 };
+    },
+    updateMany: async (args) => { updateArgs = args; return { count: 1 }; },
+  };
+  const app = createApiServer({ prisma, botToken: token });
+  const response = await app.inject({
+    method: "PATCH",
+    url: "/api/v1/businesses/tenant-one/categories/category-a",
+    headers,
+    payload: { name: "Hot Drinks", sortOrder: 2 },
+  });
+  assert.equal(response.statusCode, 200);
+  assert.equal(response.json().name, "Hot Drinks");
+  assert.deepEqual(updateArgs, {
+    where: { id: "category-a", businessId: "tenant-one", isActive: true },
+    data: { name: "Hot Drinks", sortOrder: 2 },
+  });
+  await app.close();
+});
+
+test("category archive is blocked while products are assigned", async () => {
+  const prisma = basePrisma();
+  let archived = false;
+  prisma.category = {
+    findFirst: async () => ({ id: "category-a" }),
+    updateMany: async () => { archived = true; return { count: 1 }; },
+  };
+  prisma.product = { count: async ({ where }) => {
+    assert.deepEqual(where, { businessId: "tenant-one", categoryId: "category-a" });
+    return 2;
+  } };
+  const app = createApiServer({ prisma, botToken: token });
+  const response = await app.inject({
+    method: "DELETE",
+    url: "/api/v1/businesses/tenant-one/categories/category-a",
+    headers,
+  });
+  assert.equal(response.statusCode, 409);
+  assert.equal(response.json().error, "category_has_products");
+  assert.equal(archived, false);
+  await app.close();
+});
+
+
+test("product creation rejects categories that belong to another business", async () => {
+  const prisma = basePrisma();
+  let createCalled = false;
+  prisma.category = { findFirst: async ({ where }) => {
+    assert.deepEqual(where, { id: "foreign-category", businessId: "tenant-one", isActive: true });
+    return null;
+  } };
+  prisma.product = {
+    count: async () => 0,
+    create: async () => { createCalled = true; return { id: "product-a" }; },
+  };
+  const app = createApiServer({ prisma, botToken: token });
+  const response = await app.inject({
+    method: "POST",
+    url: "/api/v1/businesses/tenant-one/products",
+    headers,
+    payload: { name: "Test product", price: 10, categoryId: "foreign-category" },
+  });
+  assert.equal(response.statusCode, 400);
+  assert.equal(response.json().error, "invalid_category");
+  assert.equal(createCalled, false);
+  await app.close();
+});
+
+test("category creation rejects duplicate names within the same business", async () => {
+  const prisma = basePrisma();
+  let createCalled = false;
+  prisma.category = {
+    findFirst: async ({ where }) => {
+      assert.deepEqual(where, { businessId: "tenant-one", name: "Coffee" });
+      return { id: "existing-category" };
+    },
+    create: async () => { createCalled = true; },
+  };
+  const app = createApiServer({ prisma, botToken: token });
+  const response = await app.inject({
+    method: "POST",
+    url: "/api/v1/businesses/tenant-one/categories",
+    headers,
+    payload: { name: "Coffee", sortOrder: 0 },
+  });
+  assert.equal(response.statusCode, 409);
+  assert.equal(response.json().error, "category_name_exists");
+  assert.equal(createCalled, false);
+  await app.close();
+});

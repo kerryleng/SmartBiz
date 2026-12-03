@@ -1,7 +1,7 @@
 (() => {
   const webApp = window.Telegram?.WebApp;
   const $ = (id) => document.getElementById(id);
-  const state = { initData: webApp?.initData || "", businesses: [], business: null, view: "overview" };
+  const state = { initData: webApp?.initData || "", businesses: [], business: null, view: "overview", editingProductId: null };
   const sections = ["loading", "workspace-picker", "onboarding", "dashboard"];
   const navigationSections = {
     home: [{ view: "overview", label: "Overview" }],
@@ -358,14 +358,20 @@
       });
       await loadAnalytics(30);
     } else if (state.view === "products") {
-      const [records, categories] = await Promise.all([
+      const [records, categories, mediaConfig] = await Promise.all([
         api(base + "/products"),
         api(base + "/categories"),
+        api(base + "/media/config"),
       ]);
       const labels = catalogLabels();
-      const form = node("form", undefined, "panel");
+      const editingRecord = records.find((record) => record.id === state.editingProductId) || null;
+      if (state.editingProductId && !editingRecord) state.editingProductId = null;
+      const form = node("form", undefined, "panel product-editor");
       form.dataset.create = "product";
-      form.append(node("h2", labels.add));
+      form.dataset.productId = editingRecord?.id || "";
+      form.dataset.currentImageUrl = editingRecord?.imageUrl || "";
+      form.append(node("h2", editingRecord ? "Edit " + labels.singular : labels.add));
+
       const fields = [
         ["name", state.business.type === "RESTAURANT" ? "Menu item name" : state.business.type === "CLINIC" ? "Service name" : "Name", "text", true],
         ["price", state.business.type === "CLINIC" ? "Price / starting price" : "Price", "number", true],
@@ -378,6 +384,10 @@
         if (required) input.required = true;
         if (name === "price") { input.min = "0"; input.step = "0.01"; }
         if (name === "description") input.maxLength = 2000;
+        if (editingRecord) {
+          const value = editingRecord[name];
+          input.value = value === null || value === undefined ? "" : String(value);
+        }
         form.append(caption, input);
       });
 
@@ -386,24 +396,91 @@
       const categorySelect = node("select"); categorySelect.id = "product-category"; categorySelect.name = "categoryId";
       const uncategorized = node("option", "Uncategorized"); uncategorized.value = ""; categorySelect.append(uncategorized);
       categories.forEach((category) => {
-        const option = node("option", category.name); option.value = category.id; categorySelect.append(option);
+        const option = node("option", category.name); option.value = category.id;
+        option.selected = editingRecord?.categoryId === category.id;
+        categorySelect.append(option);
       });
       form.append(categoryLabel, categorySelect);
 
+      const photoSection = node("section", undefined, "product-photo-section");
+      photoSection.append(node("strong", "Product photo"));
+      photoSection.append(node("p", "Use a clear, well-lit photo. JPG, PNG or WebP · Up to 8 MB."));
+      const photoPreview = node("img");
+      photoPreview.className = "product-photo-preview";
+      photoPreview.alt = editingRecord ? "Current " + labels.singular + " photo" : "Photo preview";
+      photoPreview.hidden = !editingRecord?.imageUrl;
+      if (editingRecord?.imageUrl) photoPreview.src = editingRecord.imageUrl;
+      const noPhoto = node("div", "No photo selected", "product-photo-empty");
+      noPhoto.hidden = Boolean(editingRecord?.imageUrl);
+      photoSection.append(photoPreview, noPhoto);
+      const photoLabel = node("label", mediaConfig.enabled ? "Choose photo from device" : "Photo upload not configured");
+      photoLabel.htmlFor = "product-photo";
+      const photoInput = node("input");
+      photoInput.type = "file";
+      photoInput.id = "product-photo";
+      photoInput.name = "photo";
+      photoInput.accept = (mediaConfig.acceptedTypes || ["image/jpeg", "image/png", "image/webp"]).join(",");
+      photoInput.disabled = !mediaConfig.enabled;
+      photoSection.append(photoLabel, photoInput);
+      const photoStatus = node("p", mediaConfig.enabled
+        ? "On a phone, choose the camera or photo library when prompted."
+        : "Photo storage is not connected yet. An administrator must configure Cloudinary storage for this staging environment.");
+      photoStatus.className = "muted product-photo-status";
+      photoSection.append(photoStatus);
+      photoInput.addEventListener("change", () => {
+        const file = photoInput.files?.[0];
+        if (!file) return;
+        const allowed = mediaConfig.acceptedTypes || ["image/jpeg", "image/png", "image/webp"];
+        if (!allowed.includes(file.type) || file.size > mediaConfig.maxFileBytes || file.size < 1) {
+          photoInput.value = "";
+          photoStatus.textContent = "Choose a JPG, PNG or WebP image smaller than 8 MB.";
+          photoStatus.className = "muted product-photo-status error";
+          return;
+        }
+        photoPreview.src = URL.createObjectURL(file);
+        photoPreview.hidden = false;
+        noPhoto.hidden = true;
+        photoStatus.textContent = file.name + " · " + (file.size / 1024 / 1024).toFixed(2) + " MB";
+        photoStatus.className = "muted product-photo-status";
+      });
+      if (editingRecord?.imageUrl) {
+        const removeLabel = node("label", "Remove current photo");
+        const removePhoto = node("input");
+        removePhoto.type = "checkbox";
+        removePhoto.name = "removeImage";
+        removePhoto.id = "product-remove-photo";
+        removeLabel.append(removePhoto);
+        photoSection.append(removeLabel);
+      }
+      form.append(photoSection);
+
       const statusLabel = node("label", "Availability"); statusLabel.htmlFor = "product-status";
       const status = node("select"); status.id = "product-status"; status.name = "status";
-      [["DRAFT","Draft"],["ACTIVE","Active"]].forEach(([value,label]) => { const option=node("option",label); option.value=value; status.append(option); });
+      [["DRAFT","Draft"],["ACTIVE","Active"],["ARCHIVED","Archived"]].forEach(([value,label]) => {
+        const option=node("option",label); option.value=value; option.selected = (editingRecord?.status || "DRAFT") === value; status.append(option);
+      });
       form.append(statusLabel,status);
       const trackLabel = node("label", state.business.type === "RESTAURANT" ? "Track stock for this menu item" : state.business.type === "CLINIC" ? "Track stock for this service" : "Track inventory for this product");
       trackLabel.htmlFor = "product-track-inventory";
       const trackInventory = node("input"); trackInventory.id = "product-track-inventory";
       trackInventory.name = "trackInventory"; trackInventory.type = "checkbox";
+      trackInventory.checked = Boolean(editingRecord?.trackInventory);
       form.append(trackLabel, trackInventory);
-      const submit = node("button", "Save " + labels.singular, "primary"); submit.type = "submit"; form.append(submit);
+      const actions = node("div", undefined, "product-editor-actions");
+      const submit = node("button", editingRecord ? "Save changes" : "Save " + labels.singular, "primary");
+      submit.type = "submit";
+      actions.append(submit);
+      if (editingRecord) {
+        const cancel = node("button", "Cancel", "secondary");
+        cancel.type = "button";
+        cancel.addEventListener("click", async () => { state.editingProductId = null; await renderView(); });
+        actions.append(cancel);
+      }
+      form.append(actions);
 
       const categoryPanel = node("section", undefined, "panel");
       categoryPanel.append(node("h2", state.business.type === "RESTAURANT" ? "Manage menu sections" : "Manage categories"));
-      categoryPanel.append(node("p", "Use categories to organize what customers see on your public store page."));
+      categoryPanel.append(node("p", "Rename, reorder or archive categories. Categories with assigned items must be emptied first."));
       const categoryForm = node("form", undefined, "category-create-form");
       const newCategoryLabel = node("label", "New category name");
       const newCategory = node("input"); newCategory.name = "name"; newCategory.required = true; newCategory.maxLength = 160;
@@ -427,9 +504,57 @@
       categoryPanel.append(categoryForm);
       const categoryList = node("div");
       if (!categories.length) categoryList.append(node("p", "No categories yet. Add your first category above."));
-      else categories.forEach((category) => {
-        const row = node("div", undefined, "item");
-        row.append(node("strong", category.name));
+      else categories.forEach((category, index) => {
+        const row = node("div", undefined, "item category-management-row");
+        const info = node("div", undefined, "category-management-info");
+        info.append(node("strong", category.name));
+        const assignedCount = records.filter((record) => record.categoryId === category.id).length;
+        info.append(node("small", assignedCount + " assigned " + labels.plural.toLowerCase()));
+        row.append(info);
+        const controls = node("div", undefined, "category-management-actions");
+        const rename = node("button", "Rename", "secondary"); rename.type = "button";
+        rename.addEventListener("click", async () => {
+          const name = window.prompt("Rename category", category.name);
+          if (!name || !name.trim() || name.trim() === category.name) return;
+          try {
+            await api(base + "/categories/" + encodeURIComponent(category.id), { method: "PATCH", body: JSON.stringify({ name: name.trim() }) });
+            await renderView(); message("Category renamed.", "success");
+          } catch (error) { message(error.message, "error"); }
+        });
+        const moveUp = node("button", "↑", "secondary"); moveUp.type = "button"; moveUp.disabled = index === 0;
+        moveUp.setAttribute("aria-label", "Move " + category.name + " up");
+        moveUp.addEventListener("click", async () => {
+          const reordered = [...categories];
+          [reordered[index - 1], reordered[index]] = [reordered[index], reordered[index - 1]];
+          try {
+            await Promise.all(reordered.map((item, order) =>
+              api(base + "/categories/" + encodeURIComponent(item.id), { method: "PATCH", body: JSON.stringify({ sortOrder: order }) })));
+            await renderView(); message("Category order updated.", "success");
+          } catch (error) { message(error.message, "error"); }
+        });
+        const moveDown = node("button", "↓", "secondary"); moveDown.type = "button"; moveDown.disabled = index === categories.length - 1;
+        moveDown.setAttribute("aria-label", "Move " + category.name + " down");
+        moveDown.addEventListener("click", async () => {
+          const reordered = [...categories];
+          [reordered[index], reordered[index + 1]] = [reordered[index + 1], reordered[index]];
+          try {
+            await Promise.all(reordered.map((item, order) =>
+              api(base + "/categories/" + encodeURIComponent(item.id), { method: "PATCH", body: JSON.stringify({ sortOrder: order }) })));
+            await renderView(); message("Category order updated.", "success");
+          } catch (error) { message(error.message, "error"); }
+        });
+        const archive = node("button", "Archive", "secondary"); archive.type = "button";
+        archive.disabled = assignedCount > 0;
+        archive.title = assignedCount > 0 ? "Reassign or remove all items in this category first" : "Archive category";
+        archive.addEventListener("click", async () => {
+          if (!window.confirm("Archive the category " + category.name + "?")) return;
+          try {
+            await api(base + "/categories/" + encodeURIComponent(category.id), { method: "DELETE" });
+            await renderView(); message("Category archived.", "success");
+          } catch (error) { message(error.message, "error"); }
+        });
+        controls.append(rename, moveUp, moveDown, archive);
+        row.append(controls);
         categoryList.append(row);
       });
       categoryPanel.append(categoryList);
@@ -439,14 +564,38 @@
       if (!records.length) productList.append(node("p", "No " + labels.plural.toLowerCase() + " yet. Add your first " + labels.singular + " above."));
       records.slice(0, 100).forEach((record) => {
         const row = node("div", undefined, "item product-list-row");
-        row.append(node("strong", record.name));
+        if (record.imageUrl) {
+          const thumb = node("img");
+          thumb.className = "product-list-thumbnail";
+          thumb.alt = "";
+          thumb.loading = "lazy";
+          thumb.src = record.imageUrl;
+          row.append(thumb);
+        }
+        const detailsWrap = node("div", undefined, "product-list-details");
+        detailsWrap.append(node("strong", record.name));
         const details = [
           state.business.currency + " " + record.price,
           record.category?.name || "Uncategorized",
           record.status,
           record.trackInventory ? "Inventory tracked" : "Not tracked",
         ];
-        row.append(node("small", details.join(" · ")));
+        detailsWrap.append(node("small", details.join(" · ")));
+        row.append(detailsWrap);
+        const edit = node("button", "Edit", "secondary"); edit.type = "button";
+        edit.addEventListener("click", async () => { state.editingProductId = record.id; await renderView(); });
+        row.append(edit);
+        if (record.status !== "ARCHIVED") {
+          const archiveProduct = node("button", "Archive", "secondary"); archiveProduct.type = "button";
+          archiveProduct.addEventListener("click", async () => {
+            if (!window.confirm("Archive " + record.name + "? It will no longer appear on the public store.")) return;
+            try {
+              await api(base + "/products/" + encodeURIComponent(record.id), { method: "PATCH", body: JSON.stringify({ status: "ARCHIVED" }) });
+              await renderView(); message("Item archived.", "success");
+            } catch (error) { message(error.message, "error"); }
+          });
+          row.append(archiveProduct);
+        }
         productList.append(row);
       });
       root.append(form, categoryPanel, productList);
@@ -1542,13 +1691,47 @@
     submit.disabled = true;
     try {
       const values = new FormData(form);
-      let payload = Object.fromEntries([...values.entries()].map(([key, value]) => [key, String(value).trim()]).filter(([, value]) => value !== ""));
+      let payload = Object.fromEntries([...values.entries()]
+        .filter(([key, value]) => !["photo", "removeImage"].includes(key) && !(value instanceof File))
+        .map(([key, value]) => [key, String(value).trim()])
+        .filter(([, value]) => value !== ""));
       const id = encodeURIComponent(state.business.businessId);
       let path;
       if (form.dataset.create === "product") {
-        path = "products";
+        const productId = String(form.dataset.productId || "");
+        path = productId ? "products/" + encodeURIComponent(productId) : "products";
         payload.trackInventory = values.get("trackInventory") === "on";
         payload.categoryId = String(values.get("categoryId") || "").trim() || null;
+        if (productId) {
+          payload.description = String(values.get("description") || "").trim() || null;
+          payload.sku = String(values.get("sku") || "").trim() || null;
+        }
+        let imageUrl = form.dataset.currentImageUrl || null;
+        if (values.get("removeImage") === "on") imageUrl = null;
+        const photo = values.get("photo");
+        if (photo && photo.size > 0) {
+          const allowedTypes = ["image/jpeg", "image/png", "image/webp"];
+          if (!allowedTypes.includes(photo.type) || photo.size > 8 * 1024 * 1024) {
+            throw new Error("Choose a JPG, PNG or WebP image smaller than 8 MB.");
+          }
+          const uploadResponse = await fetch("/api/v1/businesses/" + id + "/media/upload", {
+            method: "POST",
+            headers: { Authorization: "tma " + state.initData, "Content-Type": photo.type },
+            body: photo,
+          });
+          let uploadResult;
+          try { uploadResult = await uploadResponse.json(); }
+          catch { throw new Error("Image upload failed. Please try again."); }
+          if (!uploadResponse.ok || !uploadResult?.imageUrl) {
+            throw new Error(uploadResult?.error || "Image upload failed. Please try again.");
+          }
+          const uploadedUrl = new URL(uploadResult.imageUrl);
+          if (uploadedUrl.protocol !== "https:" || uploadedUrl.hostname !== "res.cloudinary.com") {
+            throw new Error("The image storage returned an invalid URL.");
+          }
+          imageUrl = uploadedUrl.toString();
+        }
+        payload.imageUrl = imageUrl;
       } else if (form.dataset.create === "customer") {
         path = "customers";
         payload.marketingOptIn = values.get("marketingOptIn") === "on";
@@ -1613,8 +1796,10 @@
       } else path = "inventory/adjustments";
       if (form.dataset.create === "inventory") payload.quantityChange = Number(payload.quantityChange);
       const method = form.dataset.create === "retention-automation" ? "PUT"
+        : form.dataset.create === "product" && form.dataset.productId ? "PATCH"
         : ["profile", "inventory-threshold"].includes(form.dataset.create) ? "PATCH" : "POST";
       await api(`/api/v1/businesses/${id}/${path}`, { method, body: JSON.stringify(payload) });
+      if (form.dataset.create === "product") state.editingProductId = null;
       const labels = {
         product: catalogLabels().singular.charAt(0).toUpperCase() + catalogLabels().singular.slice(1) + " saved.", customer: "Customer saved.", profile: "Business profile updated.",
         order: "Order created.", inventory: "Stock adjustment saved.", "inventory-threshold": "Low-stock alert saved.",
