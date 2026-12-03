@@ -57,6 +57,8 @@ export function createApiServer({ prisma, botToken, getTelegramStatus = () => "s
         request.log.error({ err: error }, "Business API request failed");
         if (error?.code === "P2002") return sendError(reply, 409, "duplicate_record");
         if (error?.code === "P2003" || error?.code === "P2025") return sendError(reply, 400, "invalid_reference");
+        if (error?.code === "STOCK_NEGATIVE") return sendError(reply, 409, "insufficient_stock");
+        if (error?.code === "P2034") return sendError(reply, 409, "concurrent_update_retry");
         return sendError(reply, 500, "internal_error");
       }
     };
@@ -237,12 +239,16 @@ export function createApiServer({ prisma, botToken, getTelegramStatus = () => "s
     return reply.code(201).send(created);
   }));
 
-  app.get("/api/v1/businesses/:businessId/bookings", tenantRoute(roles.read, async ({ context, request, reply }) => {
+  app.get("/api/v1/businesses/:businessId/bookings", tenantRoute(roles.admin, async ({ context, request, reply }) => {
+    const clinic = await prisma.business.findFirst({ where: { id: context.businessId, type: "CLINIC" }, select: { id: true } });
+    if (!clinic) return sendError(reply, 403, "clinic_booking_only");
     const q = parse(z.object({ from: z.string().datetime().optional(), to: z.string().datetime().optional(), limit: z.coerce.number().int().min(1).max(100).default(50) }), request.query);
     if (!q || (q.from && q.to && new Date(q.from) > new Date(q.to))) return sendError(reply, 400, "invalid_query");
     return prisma.booking.findMany({ where: { businessId: context.businessId, ...(q.from || q.to ? { startsAt: { ...(q.from ? { gte: new Date(q.from) } : {}), ...(q.to ? { lte: new Date(q.to) } : {}) } } : {}) }, take: q.limit, orderBy: { startsAt: "asc" } });
   }));
-  app.post("/api/v1/businesses/:businessId/bookings", tenantRoute(roles.write, async ({ request, context, reply }) => {
+  app.post("/api/v1/businesses/:businessId/bookings", tenantRoute(roles.admin, async ({ request, context, reply }) => {
+    const clinic = await prisma.business.findFirst({ where: { id: context.businessId, type: "CLINIC" }, select: { id: true } });
+    if (!clinic) return sendError(reply, 403, "clinic_booking_only");
     const body = parse(z.object({
       customerId: idSchema.nullable().optional(), serviceName: nameSchema,
       startsAt: z.string().datetime(), endsAt: z.string().datetime().optional(),
@@ -285,7 +291,7 @@ export function createApiServer({ prisma, botToken, getTelegramStatus = () => "s
         quantity: body.quantityChange.toFixed(3), reason: body.reason,
       } });
       return item;
-    });
+    }, { isolationLevel: "Serializable" });
     return reply.code(200).send(result);
   }));
 
