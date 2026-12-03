@@ -219,7 +219,8 @@ export function createApiServer({
         campaign: {
           select: {
             name: true, message: true, promotionText: true,
-            business: { select: { name: true } },
+            offerType: true, discountValue: true, maxDiscount: true, maxRedemptions: true, offerValidUntil: true,
+            business: { select: { name: true, currency: true } },
           },
         },
       },
@@ -260,8 +261,21 @@ export function createApiServer({
     const businessName = escapeHtml(attribution.campaign.business.name);
     const campaignName = escapeHtml(attribution.campaign.name);
     const message = escapeHtml(attribution.campaign.message).replace(/\n/g, "<br>");
-    const promotion = attribution.campaign.promotionText
-      ? `<section class="offer"><strong>Offer</strong><p>${escapeHtml(attribution.campaign.promotionText)}</p></section>`
+    const campaignOffer = attribution.campaign.offerType === "PERCENT"
+      ? `${Number(attribution.campaign.discountValue)}% off${attribution.campaign.maxDiscount ? ` · maximum ${escapeHtml(attribution.campaign.business.currency)} ${Number(attribution.campaign.maxDiscount).toFixed(2)}` : ""}`
+      : attribution.campaign.offerType === "FIXED"
+        ? `${escapeHtml(attribution.campaign.business.currency)} ${Number(attribution.campaign.discountValue).toFixed(2)} off`
+        : "";
+    const offerTerms = [
+      attribution.campaign.promotionText,
+      campaignOffer,
+      attribution.campaign.maxRedemptions ? `Limited to ${attribution.campaign.maxRedemptions} redemptions` : "",
+      attribution.campaign.offerValidUntil
+        ? `Valid until ${new Date(attribution.campaign.offerValidUntil).toLocaleDateString()}`
+        : "",
+    ].filter(Boolean);
+    const promotion = offerTerms.length
+      ? `<section class="offer"><strong>Offer terms</strong><p>${offerTerms.map(escapeHtml).join("<br>")}</p></section>`
       : "";
     return headers.code(200).type("text/html; charset=utf-8").send(
       `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${campaignName} · ${businessName}</title><style>
@@ -1552,7 +1566,7 @@ export function createApiServer({
       if (!campaignId) return sendError(reply, 400, "invalid_request");
       const campaign = await prisma.marketingCampaign.findFirst({
         where: { id: campaignId, businessId: context.businessId },
-        include: { business: { select: { name: true } }, delivery: { select: { id: true } } },
+        include: { business: { select: { name: true, currency: true } }, delivery: { select: { id: true } } },
       });
       if (!campaign) return sendError(reply, 404, "campaign_not_found");
       if (campaign.status !== "DRAFT") return sendError(reply, 409, "campaign_archived");
@@ -1637,12 +1651,23 @@ export function createApiServer({
         return created;
       }, { isolationLevel: "Serializable" });
 
+      const checkoutOfferText = campaign.offerType === "PERCENT"
+        ? `${Number(campaign.discountValue)}% off${campaign.maxDiscount ? ` (maximum ${campaign.business.currency} ${Number(campaign.maxDiscount).toFixed(2)})` : ""}`
+        : campaign.offerType === "FIXED"
+          ? `${campaign.business.currency} ${Number(campaign.discountValue).toFixed(2)} off`
+          : null;
+      const offerLimits = [
+        campaign.maxRedemptions ? `Limited to ${campaign.maxRedemptions} redemptions` : null,
+        campaign.offerValidUntil ? `Valid until ${new Date(campaign.offerValidUntil).toLocaleDateString()}` : null,
+      ].filter(Boolean).join(" · ");
       const messageText = [
         campaign.name,
         campaign.message,
         campaign.promotionText,
+        checkoutOfferText,
+        offerLimits,
         `— ${campaign.business.name}`,
-      ].filter(Boolean).join("\n\n");
+      ].filter(Boolean).join("\\n\\n");
       const pending = await prisma.campaignDeliveryRecipient.findMany({
         where: { businessId: context.businessId, deliveryId: delivery.id, status: "PENDING" },
         orderBy: { createdAt: "asc" },
