@@ -162,6 +162,7 @@ export function createApiServer({ prisma, botToken, getTelegramStatus = () => "s
         if (error?.code === "P2034") return sendError(reply, 409, "concurrent_update_retry");
         if (error?.code === "PAYMENT_EXCEEDS_BALANCE") return sendError(reply, 409, "payment_exceeds_balance");
         if (error?.code === "PAYMENT_ORDER_CANCELED") return sendError(reply, 409, "payment_order_canceled");
+        if (error?.code === "LOYALTY_INSUFFICIENT") return sendError(reply, 409, "insufficient_loyalty_points");
         return sendError(reply, 500, "internal_error");
       }
     };
@@ -487,10 +488,37 @@ export function createApiServer({ prisma, botToken, getTelegramStatus = () => "s
       firstName: z.string().trim().max(100).optional(), lastName: z.string().trim().max(100).optional(),
       displayName: z.string().trim().max(160).optional(), phone: z.string().trim().max(40).optional(),
       email: z.string().email().max(254).optional(), notes: z.string().max(2000).optional(),
+      marketingOptIn: z.boolean().optional(),
     }).strict(), request.body);
-    if (!body || !Object.values(body).some(Boolean)) return sendError(reply, 400, "invalid_request");
-    return reply.code(201).send(await prisma.customer.create({ data: { ...body, businessId: context.businessId } }));
+    if (!body || !Object.keys(body).length) return sendError(reply, 400, "invalid_request");
+    const marketingOptIn = body.marketingOptIn === true;
+    return reply.code(201).send(await prisma.customer.create({
+      data: {
+        ...body, businessId: context.businessId, marketingOptIn,
+        marketingConsentUpdatedAt: marketingOptIn ? new Date() : null,
+      },
+    }));
   }));
+
+  app.patch("/api/v1/businesses/:businessId/customers/:customerId/marketing-consent",
+    tenantRoute(roles.write, async ({ request, context, reply }) => {
+      const customerId = parse(idSchema, request.params.customerId);
+      const body = parse(z.object({ marketingOptIn: z.boolean() }).strict(), request.body);
+      if (!customerId || !body) return sendError(reply, 400, "invalid_request");
+      const customer = await prisma.customer.findFirst({
+        where: { id: customerId, businessId: context.businessId },
+        select: { id: true },
+      });
+      if (!customer) return sendError(reply, 404, "customer_not_found");
+      return prisma.customer.update({
+        where: { businessId_id: { businessId: context.businessId, id: customerId } },
+        data: {
+          marketingOptIn: body.marketingOptIn,
+          marketingConsentUpdatedAt: body.marketingOptIn ? new Date() : null,
+        },
+      });
+    })
+  );
 
   app.get("/api/v1/businesses/:businessId/orders", tenantRoute(roles.read, async ({ context }) => {
     return prisma.order.findMany({
@@ -687,6 +715,217 @@ export function createApiServer({ prisma, botToken, getTelegramStatus = () => "s
 
   // Payments are recorded against an order. New entries reserve part of the
   // outstanding balance until they are verified, failed, or refunded.
+  // Marketing campaigns are drafts with a live, consent-filtered audience preview.
+  // This release does not send messages or redeem discounts through checkout.
+  app.get("/api/v1/businesses/:businessId/marketing/campaigns",
+    tenantRoute(roles.read, async ({ context, request, reply }) => {
+      const query = parse(z.object({
+        status: z.enum(["DRAFT", "ARCHIVED"]).optional(),
+        limit: z.coerce.number().int().min(1).max(100).default(50),
+      }).strict(), request.query);
+      if (!query) return sendError(reply, 400, "invalid_query");
+      return prisma.marketingCampaign.findMany({
+        where: { businessId: context.businessId, ...(query.status ? { status: query.status } : {}) },
+        include: { createdBy: { select: { firstName: true, lastName: true, username: true } } },
+        orderBy: { createdAt: "desc" },
+        take: query.limit,
+      });
+    })
+  );
+
+  app.post("/api/v1/businesses/:businessId/marketing/campaigns",
+    tenantRoute(roles.write, async ({ request, context, identity, reply }) => {
+      const body = parse(z.object({
+        name: z.string().trim().min(1).max(120),
+        message: z.string().trim().min(1).max(2000),
+        audienceSegment: z.enum(["ALL", "NEW", "REPEAT", "AT_RISK", "NO_PURCHASE"]).default("ALL"),
+        promotionText: z.string().trim().max(240).optional(),
+      }).strict(), request.body);
+      if (!body) return sendError(reply, 400, "invalid_request");
+      const actor = await prisma.user.findUnique({
+        where: { telegramId: BigInt(identity.telegramId) }, select: { id: true },
+      });
+      if (!actor) return sendError(reply, 401, "unauthorized");
+      return reply.code(201).send(await prisma.marketingCampaign.create({
+        data: {
+          ...body,
+          promotionText: body.promotionText || null,
+          businessId: context.businessId,
+          createdByUserId: actor.id,
+        },
+      }));
+    })
+  );
+
+  app.patch("/api/v1/businesses/:businessId/marketing/campaigns/:campaignId",
+    tenantRoute(roles.write, async ({ request, context, reply }) => {
+      const campaignId = parse(idSchema, request.params.campaignId);
+      const body = parse(z.object({
+        name: z.string().trim().min(1).max(120).optional(),
+        message: z.string().trim().min(1).max(2000).optional(),
+        audienceSegment: z.enum(["ALL", "NEW", "REPEAT", "AT_RISK", "NO_PURCHASE"]).optional(),
+        promotionText: z.string().trim().max(240).nullable().optional(),
+        status: z.enum(["DRAFT", "ARCHIVED"]).optional(),
+      }).strict().refine((value) => Object.keys(value).length > 0), request.body);
+      if (!campaignId || !body) return sendError(reply, 400, "invalid_request");
+      const existing = await prisma.marketingCampaign.findFirst({
+        where: { id: campaignId, businessId: context.businessId },
+        select: { id: true, status: true },
+      });
+      if (!existing) return sendError(reply, 404, "campaign_not_found");
+      if (existing.status === "ARCHIVED" && Object.keys(body).some((key) => key !== "status")) {
+        return sendError(reply, 409, "campaign_archived");
+      }
+      return prisma.marketingCampaign.update({
+        where: { businessId_id: { businessId: context.businessId, id: campaignId } },
+        data: body,
+      });
+    })
+  );
+
+  app.get("/api/v1/businesses/:businessId/marketing/campaigns/:campaignId/audience",
+    tenantRoute(roles.read, async ({ request, context, reply }) => {
+      const campaignId = parse(idSchema, request.params.campaignId);
+      const query = parse(z.object({
+        limit: z.coerce.number().int().min(1).max(100).default(100),
+      }).strict(), request.query);
+      if (!campaignId || !query) return sendError(reply, 400, "invalid_request");
+      const campaign = await prisma.marketingCampaign.findFirst({
+        where: { id: campaignId, businessId: context.businessId },
+        select: { id: true, audienceSegment: true, status: true },
+      });
+      if (!campaign) return sendError(reply, 404, "campaign_not_found");
+      const purchaseGroups = await prisma.order.groupBy({
+        by: ["customerId", "currency"],
+        where: { businessId: context.businessId, status: "COMPLETED", customerId: { not: null } },
+        _count: { _all: true },
+        _max: { createdAt: true },
+        _sum: { total: true },
+      });
+      const purchases = groupCustomerPurchases(purchaseGroups);
+      const customerIds = [...purchases]
+        .filter(([, stats]) => crmSegment(stats.completedOrderCount, stats.lastPurchaseAt) === campaign.audienceSegment)
+        .map(([customerId]) => customerId);
+      const segmentFilter = campaign.audienceSegment === "ALL" ? {}
+        : campaign.audienceSegment === "NO_PURCHASE"
+          ? { id: { notIn: [...purchases.keys()] } }
+          : { id: { in: customerIds } };
+      const where = { businessId: context.businessId, marketingOptIn: true, ...segmentFilter };
+      const [audienceCount, recipients] = await Promise.all([
+        prisma.customer.count({ where }),
+        prisma.customer.findMany({
+          where,
+          take: query.limit,
+          orderBy: { displayName: "asc" },
+          select: {
+            id: true, displayName: true, firstName: true, lastName: true,
+            phone: true, email: true, marketingConsentUpdatedAt: true,
+          },
+        }),
+      ]);
+      return {
+        campaignId: campaign.id,
+        status: campaign.status,
+        audienceSegment: campaign.audienceSegment,
+        optedInOnly: true,
+        audienceCount,
+        recipients,
+        truncated: audienceCount > recipients.length,
+      };
+    })
+  );
+
+  app.get("/api/v1/businesses/:businessId/loyalty/accounts",
+    tenantRoute(roles.read, async ({ context, request, reply }) => {
+      const query = parse(z.object({
+        search: z.string().trim().max(100).optional(),
+        limit: z.coerce.number().int().min(1).max(100).default(100),
+      }).strict(), request.query);
+      if (!query) return sendError(reply, 400, "invalid_query");
+      return prisma.loyaltyAccount.findMany({
+        where: {
+          businessId: context.businessId,
+          ...(query.search ? { customer: { OR: [
+            { displayName: { contains: query.search, mode: "insensitive" } },
+            { phone: { contains: query.search } },
+            { email: { contains: query.search, mode: "insensitive" } },
+          ] } } : {}),
+        },
+        include: {
+          customer: { select: { id: true, displayName: true, phone: true, email: true } },
+          transactions: {
+            take: 10, orderBy: { createdAt: "desc" },
+            include: { createdBy: { select: { firstName: true, lastName: true, username: true } } },
+          },
+        },
+        orderBy: { updatedAt: "desc" },
+        take: query.limit,
+      });
+    })
+  );
+
+  app.post("/api/v1/businesses/:businessId/loyalty/transactions",
+    tenantRoute(roles.write, async ({ request, context, identity, reply }) => {
+      const body = parse(z.object({
+        customerId: idSchema,
+        type: z.enum(["EARN", "REDEEM", "ADJUST"]),
+        pointsChange: z.coerce.number().int().min(-1000000).max(1000000).refine((value) => value !== 0),
+        reason: z.string().trim().min(1).max(240),
+      }).strict(), request.body);
+      if (!body) return sendError(reply, 400, "invalid_request");
+      if (body.type === "EARN" && body.pointsChange < 0) return sendError(reply, 400, "invalid_points_direction");
+      if (body.type === "REDEEM" && body.pointsChange > 0) return sendError(reply, 400, "invalid_points_direction");
+      const actor = await prisma.user.findUnique({
+        where: { telegramId: BigInt(identity.telegramId) }, select: { id: true },
+      });
+      if (!actor) return sendError(reply, 401, "unauthorized");
+
+      const result = await prisma.$transaction(async (tx) => {
+        const customer = await tx.customer.findFirst({
+          where: { id: body.customerId, businessId: context.businessId },
+          select: { id: true },
+        });
+        if (!customer) throw Object.assign(new Error("Customer not found."), { code: "P2003" });
+        const account = await tx.loyaltyAccount.upsert({
+          where: { businessId_customerId: { businessId: context.businessId, customerId: body.customerId } },
+          create: { businessId: context.businessId, customerId: body.customerId },
+          update: {},
+          select: { id: true },
+        });
+        const changed = await tx.loyaltyAccount.updateMany({
+          where: {
+            id: account.id,
+            businessId: context.businessId,
+            ...(body.pointsChange < 0 ? { balance: { gte: Math.abs(body.pointsChange) } } : {}),
+          },
+          data: { balance: { increment: body.pointsChange } },
+        });
+        if (changed.count !== 1) {
+          if (body.pointsChange < 0) {
+            throw Object.assign(new Error("Insufficient loyalty points."), { code: "LOYALTY_INSUFFICIENT" });
+          }
+          throw Object.assign(new Error("Loyalty balance changed concurrently."), { code: "P2034" });
+        }
+        const transaction = await tx.loyaltyTransaction.create({
+          data: {
+            businessId: context.businessId,
+            accountId: account.id,
+            type: body.type,
+            pointsChange: body.pointsChange,
+            reason: body.reason,
+            createdByUserId: actor.id,
+          },
+        });
+        const updatedAccount = await tx.loyaltyAccount.findUnique({
+          where: { businessId_customerId: { businessId: context.businessId, customerId: body.customerId } },
+          include: { customer: { select: { id: true, displayName: true, phone: true, email: true } } },
+        });
+        return { account: updatedAccount, transaction };
+      }, { isolationLevel: "Serializable" });
+      return reply.code(201).send(result);
+    })
+  );
+
   app.get("/api/v1/businesses/:businessId/payments", tenantRoute(roles.read, async ({ context }) => {
     return prisma.payment.findMany({
       where: { businessId: context.businessId },

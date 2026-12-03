@@ -26,6 +26,8 @@ test("serves Telegram Mini App shell with security and cache headers", async () 
   assert.ok(response.body.includes("telegram-web-app.js"));
   assert.ok(response.body.includes('data-view="payments">Payments'));
   assert.ok(response.body.includes('data-view="crm">CRM'));
+  assert.ok(response.body.includes('data-view="marketing">Marketing'));
+  assert.ok(response.body.includes('data-view="loyalty">Loyalty'));
   await app.close();
 });
 
@@ -44,6 +46,20 @@ test("serves Mini App client which sends Telegram initData in authorization head
   assert.ok(response.body.includes("Repeat buyers"));
   assert.ok(response.body.includes("At risk · no purchase in 30+ days"));
   assert.ok(response.body.includes("Recent purchase history"));
+  assert.ok(response.body.includes("/marketing/"));
+  assert.ok(response.body.includes("/loyalty/"));
+  assert.ok(response.body.includes("Customer explicitly agreed to receive marketing updates"));
+  assert.ok(response.body.includes("Record marketing opt-in"));
+  assert.ok(response.body.includes("Remove marketing consent"));
+  assert.ok(response.body.includes("Award points"));
+  assert.ok(response.body.includes("/marketing/campaigns"));
+  assert.ok(response.body.includes("/loyalty/accounts"));
+  assert.ok(response.body.includes("Create a campaign draft"));
+  assert.ok(response.body.includes("Preview audience"));
+  assert.ok(response.body.includes("Customer explicitly agreed to receive marketing updates"));
+  assert.ok(response.body.includes("Record loyalty points"));
+  assert.ok(response.body.includes("Award points"));
+  assert.ok(response.body.includes("marketingOptIn"));
   assert.ok(response.body.includes("lifetimeValue"));
   assert.ok(response.body.includes("Create an order"));
   assert.ok(response.body.includes("Record a payment"));

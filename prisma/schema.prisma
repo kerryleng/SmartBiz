@@ -86,6 +86,25 @@ enum InventoryMovementType {
   WASTE
 }
 
+enum MarketingAudienceSegment {
+  ALL
+  NEW
+  REPEAT
+  AT_RISK
+  NO_PURCHASE
+}
+
+enum MarketingCampaignStatus {
+  DRAFT
+  ARCHIVED
+}
+
+enum LoyaltyTransactionType {
+  EARN
+  REDEEM
+  ADJUST
+}
+
 model User {
   id          String   @id @default(cuid())
   telegramId  BigInt   @unique
@@ -100,6 +119,8 @@ model User {
   orderStatusChanges OrderStatusHistory[]
   paymentStatusChanges PaymentStatusHistory[] @relation("PaymentStatusChangedBy")
   createdBusinesses Business[] @relation("BusinessCreator")
+  createdCampaigns MarketingCampaign[] @relation("CampaignCreator")
+  loyaltyTransactions LoyaltyTransaction[] @relation("LoyaltyTransactionCreator")
 
   @@index([username])
 }
@@ -130,6 +151,9 @@ model Business {
   inventoryItems InventoryItem[]
   inventoryMovements InventoryMovement[]
   bookings    Booking[]
+  marketingCampaigns MarketingCampaign[]
+  loyaltyAccounts LoyaltyAccount[]
+  loyaltyTransactions LoyaltyTransaction[]
 
   @@index([type, isActive])
   @@index([createdByUserId])
@@ -241,12 +265,15 @@ model Customer {
   phone       String?
   email       String?
   notes       String?
+  marketingOptIn Boolean @default(false)
+  marketingConsentUpdatedAt DateTime?
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 
   business Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
   orders   Order[]
   bookings Booking[]
+  loyaltyAccount LoyaltyAccount?
 
   @@unique([businessId, id])
   @@unique([businessId, telegramId])
@@ -407,4 +434,60 @@ model Booking {
   @@unique([businessId, reference])
   @@index([businessId, startsAt, status])
   @@index([businessId, customerId])
+}
+
+
+model MarketingCampaign {
+  id              String                   @id @default(cuid())
+  businessId      String
+  name            String
+  message         String                   @db.Text
+  audienceSegment MarketingAudienceSegment @default(ALL)
+  promotionText   String?                  @db.VarChar(240)
+  status          MarketingCampaignStatus  @default(DRAFT)
+  createdByUserId String
+  createdAt       DateTime                 @default(now())
+  updatedAt       DateTime                 @updatedAt
+
+  business  Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  createdBy User     @relation("CampaignCreator", fields: [createdByUserId], references: [id], onDelete: Restrict)
+
+  @@unique([businessId, id])
+  @@index([businessId, status, createdAt])
+}
+
+model LoyaltyAccount {
+  id         String   @id @default(cuid())
+  businessId String
+  customerId String
+  balance    Int      @default(0)
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  business     Business            @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  customer     Customer            @relation(fields: [businessId, customerId], references: [businessId, id], onDelete: Cascade)
+  transactions LoyaltyTransaction[]
+
+  @@unique([businessId, id])
+  @@unique([businessId, customerId])
+  @@index([businessId, balance])
+}
+
+model LoyaltyTransaction {
+  id              String                @id @default(cuid())
+  businessId      String
+  accountId       String
+  type            LoyaltyTransactionType
+  pointsChange    Int
+  reason          String                @db.VarChar(240)
+  createdByUserId String
+  createdAt       DateTime              @default(now())
+
+  business  Business       @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  account   LoyaltyAccount @relation(fields: [businessId, accountId], references: [businessId, id], onDelete: Cascade)
+  createdBy User           @relation("LoyaltyTransactionCreator", fields: [createdByUserId], references: [id], onDelete: Restrict)
+
+  @@unique([businessId, id])
+  @@index([businessId, accountId, createdAt])
+  @@index([createdByUserId, createdAt])
 }

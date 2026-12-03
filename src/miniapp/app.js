@@ -233,6 +233,136 @@
       });
       await loadCrmCustomers();
       root.append(stats, filterForm, customerPanel);
+    } else if (state.view === "marketing") {
+      const campaigns = await api(base + "/marketing/campaigns");
+      const form = node("form", undefined, "panel");
+      form.dataset.create = "marketing-campaign";
+      form.append(node("h2", "Create a campaign draft"));
+      const nameLabel = node("label", "Campaign name"); nameLabel.htmlFor = "campaign-name";
+      const name = node("input"); name.id = "campaign-name"; name.name = "name"; name.required = true; name.maxLength = 120;
+      const audienceLabel = node("label", "Target customer segment"); audienceLabel.htmlFor = "campaign-audience";
+      const audience = node("select"); audience.id = "campaign-audience"; audience.name = "audienceSegment";
+      [["ALL","All opted-in customers"],["NEW","New buyers"],["REPEAT","Repeat buyers"],["AT_RISK","At-risk customers"],["NO_PURCHASE","Never purchased"]]
+        .forEach(([value,label]) => { const option = node("option",label); option.value = value; audience.append(option); });
+      const messageLabel = node("label", "Campaign message"); messageLabel.htmlFor = "campaign-message";
+      const campaignMessage = node("textarea"); campaignMessage.id = "campaign-message"; campaignMessage.name = "message";
+      campaignMessage.required = true; campaignMessage.maxLength = 2000; campaignMessage.rows = 4;
+      campaignMessage.placeholder = "Write your customer offer or announcement…";
+      const promotionLabel = node("label", "Promotion details (optional)"); promotionLabel.htmlFor = "campaign-promotion";
+      const promotion = node("input"); promotion.id = "campaign-promotion"; promotion.name = "promotionText";
+      promotion.maxLength = 240; promotion.placeholder = "e.g. 10% off until 31 December";
+      form.append(nameLabel,name,audienceLabel,audience,messageLabel,campaignMessage,promotionLabel,promotion);
+      const save = node("button", "Save campaign draft", "primary"); save.type = "submit"; form.append(save);
+      form.append(node("p", "Drafts do not send messages. Audience previews include only customers who explicitly opted in. Promotions are campaign copy; checkout discount validation is not enabled."));
+      const campaignPanel = node("section", undefined, "panel");
+      campaignPanel.append(node("h2", "Campaign library"));
+      if (!campaigns.length) campaignPanel.append(node("p", "No campaigns yet."));
+      const previewPanel = node("section", undefined, "panel");
+      previewPanel.append(node("h2", "Audience preview"), node("p", "Select Preview audience on a campaign to inspect eligible contacts."));
+      campaigns.forEach((campaign) => {
+        const card = node("article", undefined, "item");
+        const heading = node("div", undefined, "order-heading");
+        heading.append(node("strong", campaign.name, "order-number"));
+        heading.append(node("span", campaign.status, "crm-segment-badge"));
+        card.append(heading);
+        card.append(node("small", `Segment: ${campaign.audienceSegment.replaceAll("_", " ")} · ${new Date(campaign.createdAt).toLocaleDateString()}`, "crm-contact"));
+        if (campaign.promotionText) card.append(node("small", `Offer: ${campaign.promotionText}`, "crm-contact"));
+        const actions = node("div", undefined, "crm-actions");
+        const preview = node("button", "Preview audience", "secondary"); preview.type = "button";
+        preview.addEventListener("click", async () => {
+          preview.disabled = true;
+          try {
+            const audienceData = await api(base + `/marketing/campaigns/${encodeURIComponent(campaign.id)}/audience`);
+            previewPanel.replaceChildren(node("h2", "Audience preview"));
+            previewPanel.append(node("strong", `${audienceData.audienceCount} opted-in customers`, "order-total"));
+            previewPanel.append(node("small", `Segment: ${audienceData.audienceSegment.replaceAll("_", " ")} · Preview limit: 100`, "crm-contact"));
+            if (!audienceData.recipients.length) previewPanel.append(node("p", "No opted-in customers currently match this segment."));
+            audienceData.recipients.forEach((recipient) => {
+              const who = recipient.displayName || [recipient.firstName,recipient.lastName].filter(Boolean).join(" ") || "Unnamed customer";
+              previewPanel.append(node("strong", who));
+              const contact = [recipient.phone,recipient.email].filter(Boolean).join(" · ");
+              if (contact) previewPanel.append(node("small", contact, "crm-contact"));
+            });
+            if (audienceData.truncated) previewPanel.append(node("p", "Only the first 100 opted-in contacts are shown."));
+          } catch (error) { message(error.message, "error"); }
+          finally { preview.disabled = false; }
+        });
+        const copy = node("button", "Copy message", "secondary"); copy.type = "button";
+        copy.addEventListener("click", async () => {
+          const textToCopy = [campaign.message,campaign.promotionText].filter(Boolean).join("\n\n");
+          try { await navigator.clipboard.writeText(textToCopy); message("Campaign text copied.", "success"); }
+          catch { message("Clipboard access is unavailable in this view.", "error"); }
+        });
+        actions.append(preview,copy);
+        if (campaign.status === "DRAFT") {
+          const archive = node("button", "Archive", "secondary"); archive.type = "button";
+          archive.addEventListener("click", async () => {
+            archive.disabled = true;
+            try {
+              await api(base + `/marketing/campaigns/${encodeURIComponent(campaign.id)}`, {
+                method: "PATCH", body: JSON.stringify({ status: "ARCHIVED" }),
+              });
+              message("Campaign archived.", "success"); await renderView();
+            } catch (error) { message(error.message, "error"); archive.disabled = false; }
+          });
+          actions.append(archive);
+        }
+        card.append(actions);
+        campaignPanel.append(card);
+      });
+      root.append(form,campaignPanel,previewPanel);
+    } else if (state.view === "loyalty") {
+      const [accounts, customers] = await Promise.all([api(base + "/loyalty/accounts"),api(base + "/customers?limit=100")]);
+      const form = node("form", undefined, "panel");
+      form.dataset.create = "loyalty-transaction";
+      form.append(node("h2", "Record loyalty points"));
+      const customerLabel = node("label", "Customer"); customerLabel.htmlFor = "loyalty-customer";
+      const customerSelect = node("select"); customerSelect.id = "loyalty-customer"; customerSelect.name = "customerId"; customerSelect.required = true;
+      const placeholder = node("option", "Select a customer"); placeholder.value = ""; customerSelect.append(placeholder);
+      customers.forEach((customer) => {
+        const label = customer.displayName || customer.phone || customer.email || customer.id;
+        const option = node("option", label); option.value = customer.id; customerSelect.append(option);
+      });
+      const actionLabel = node("label", "Action"); actionLabel.htmlFor = "loyalty-type";
+      const action = node("select"); action.id = "loyalty-type"; action.name = "type";
+      [["EARN","Award points"],["REDEEM","Redeem points"],["ADJUST","Adjust balance"]]
+        .forEach(([value,label]) => { const option = node("option",label); option.value = value; action.append(option); });
+      const directionField = node("div");
+      const directionLabel = node("label", "Adjustment direction"); directionLabel.htmlFor = "loyalty-direction";
+      const direction = node("select"); direction.id = "loyalty-direction"; direction.name = "direction";
+      [["ADD","Add points"],["SUBTRACT","Remove points"]]
+        .forEach(([value,label]) => { const option = node("option",label); option.value = value; direction.append(option); });
+      directionField.append(directionLabel,direction);
+      directionField.classList.add("hidden");
+      action.addEventListener("change", () => directionField.classList.toggle("hidden", action.value !== "ADJUST"));
+      const pointsLabel = node("label", "Points"); pointsLabel.htmlFor = "loyalty-points";
+      const points = node("input"); points.id = "loyalty-points"; points.name = "points"; points.type = "number";
+      points.min = "1"; points.max = "1000000"; points.step = "1"; points.required = true;
+      const reasonLabel = node("label", "Reason / reference"); reasonLabel.htmlFor = "loyalty-reason";
+      const reason = node("input"); reason.id = "loyalty-reason"; reason.name = "reason"; reason.required = true; reason.maxLength = 240;
+      reason.placeholder = "e.g. Birthday reward, purchase, redemption";
+      form.append(customerLabel,customerSelect,actionLabel,action,directionField,pointsLabel,points,reasonLabel,reason);
+      const submit = node("button", "Save points transaction", "primary"); submit.type = "submit";
+      if (!customers.length || !["OWNER","ADMIN","MANAGER"].includes(state.business.role)) submit.disabled = true;
+      form.append(submit,node("p", "Points are managed manually by authorised staff. Redemptions reduce the balance and are recorded in the loyalty ledger; order discounts are not applied automatically."));
+      const accountsPanel = node("section", undefined, "panel");
+      accountsPanel.append(node("h2", "Loyalty balances and history"));
+      if (!accounts.length) accountsPanel.append(node("p", "No loyalty point accounts yet."));
+      accounts.forEach((account) => {
+        const card = node("article", undefined, "item");
+        const displayName = account.customer?.displayName || account.customer?.phone || account.customerId;
+        card.append(node("strong", displayName));
+        card.append(node("strong", `${Number(account.balance)} points`, "order-total"));
+        (account.transactions || []).forEach((entry) => {
+          const sign = entry.pointsChange > 0 ? "+" : "";
+          const actor = entry.createdBy
+            ? [entry.createdBy.firstName,entry.createdBy.lastName].filter(Boolean).join(" ") || entry.createdBy.username
+            : "";
+          card.append(node("small", `${entry.type} ${sign}${entry.pointsChange} · ${entry.reason}${actor ? " · " + actor : ""} · ${new Date(entry.createdAt).toLocaleDateString()}`, "crm-contact"));
+        });
+        accountsPanel.append(card);
+      });
+      root.append(form,accountsPanel);
     } else if (state.view === "customers") {
       const records = await api(base + "/customers");
       const form = node("form", undefined, "panel");
@@ -244,8 +374,43 @@
         if (name === "displayName") input.required = true;
         form.append(caption,input);
       });
+      const consentLabel = node("label", "Customer explicitly agreed to receive marketing updates");
+      consentLabel.htmlFor = "customer-marketing-opt-in";
+      const consent = node("input"); consent.id = "customer-marketing-opt-in"; consent.name = "marketingOptIn"; consent.type = "checkbox";
+      form.append(consentLabel,consent,node("p","Only opt a customer in after they have explicitly agreed. Existing preferences can be updated below."));
       const submit = node("button", "Save customer", "primary"); submit.type = "submit"; form.append(submit);
-      root.append(form, listPanel("Customers", records, (x) => x.displayName || [x.firstName, x.lastName].filter(Boolean).join(" ") || "Unnamed customer", (x) => x.phone || x.email || ""));
+      const customerPanel = node("section", undefined, "panel");
+      customerPanel.append(node("h2", "Customer list"));
+      if (!records.length) customerPanel.append(node("p", "No customers yet."));
+      const canManageConsent = ["OWNER","ADMIN","MANAGER"].includes(state.business.role);
+      records.forEach((customer) => {
+        const card = node("article", undefined, "item");
+        const name = customer.displayName || [customer.firstName,customer.lastName].filter(Boolean).join(" ") || "Unnamed customer";
+        card.append(node("strong", name));
+        const contact = [customer.phone,customer.email].filter(Boolean).join(" · ");
+        if (contact) card.append(node("small", contact, "crm-contact"));
+        card.append(node("small", customer.marketingOptIn ? "Marketing: opted in" : "Marketing: not opted in", "crm-contact"));
+        if (customer.marketingConsentUpdatedAt) {
+          card.append(node("small", `Preference updated: ${new Date(customer.marketingConsentUpdatedAt).toLocaleString()}`, "crm-contact"));
+        }
+        const consentButton = node("button", customer.marketingOptIn ? "Remove marketing consent" : "Record marketing opt-in", "secondary");
+        consentButton.type = "button";
+        consentButton.disabled = !canManageConsent;
+        consentButton.addEventListener("click", async () => {
+          consentButton.disabled = true;
+          try {
+            const nextValue = !customer.marketingOptIn;
+            await api(base + `/customers/${encodeURIComponent(customer.id)}/marketing-consent`, {
+              method: "PATCH", body: JSON.stringify({ marketingOptIn: nextValue }),
+            });
+            message(nextValue ? "Marketing opt-in recorded." : "Marketing consent removed.", "success");
+            await renderView();
+          } catch (error) { message(error.message, "error"); consentButton.disabled = false; }
+        });
+        card.append(consentButton);
+        customerPanel.append(card);
+      });
+      root.append(form,customerPanel);
     } else if (state.view === "orders") {
       const [records, products, customers] = await Promise.all([api(base + "/orders"), api(base + "/products?status=ACTIVE"), api(base + "/customers")]);
       const form = node("form", undefined, "panel"); form.dataset.create = "order";
@@ -593,8 +758,18 @@
       if (form.dataset.create === "product") {
         path = "products";
         payload.trackInventory = values.get("trackInventory") === "on";
-      } else if (form.dataset.create === "customer") path = "customers";
-      else if (form.dataset.create === "inventory-threshold") {
+      } else if (form.dataset.create === "customer") {
+        path = "customers";
+        payload.marketingOptIn = values.get("marketingOptIn") === "on";
+      } else if (form.dataset.create === "marketing-campaign") {
+        path = "marketing/campaigns";
+      } else if (form.dataset.create === "loyalty-transaction") {
+        path = "loyalty/transactions";
+        const points = Number(payload.points);
+        payload.pointsChange = (payload.type === "REDEEM" || (payload.type === "ADJUST" && payload.direction === "SUBTRACT")) ? -points : points;
+        delete payload.points;
+        delete payload.direction;
+      } else if (form.dataset.create === "inventory-threshold") {
         const productId = encodeURIComponent(String(values.get("productId") || ""));
         path = `inventory/${productId}/threshold`;
         const thresholdValue = String(values.get("lowStockAt") || "").trim();
@@ -616,7 +791,12 @@
       if (form.dataset.create === "inventory") payload.quantityChange = Number(payload.quantityChange);
       const method = ["profile", "inventory-threshold"].includes(form.dataset.create) ? "PATCH" : "POST";
       await api(`/api/v1/businesses/${id}/${path}`, { method, body: JSON.stringify(payload) });
-      const labels = { product: "Product saved.", customer: "Customer saved.", profile: "Business profile updated.", order: "Order created.", inventory: "Stock adjustment saved.", "inventory-threshold": "Low-stock alert saved.", payment: "Payment recorded as pending." };
+      const labels = {
+        product: "Product saved.", customer: "Customer saved.", profile: "Business profile updated.",
+        order: "Order created.", inventory: "Stock adjustment saved.", "inventory-threshold": "Low-stock alert saved.",
+        payment: "Payment recorded as pending.", "marketing-campaign": "Campaign draft saved.",
+        "loyalty-transaction": "Loyalty points transaction recorded.",
+      };
       message(labels[form.dataset.create], "success");
       if (form.dataset.create === "profile") {
         state.business.name = payload.name;

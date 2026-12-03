@@ -80,13 +80,34 @@ test("merchant onboarding and tenant workflows persist safely in PostgreSQL", as
 
     const customerResponse = await app.inject({
       method: "POST", url: `/api/v1/businesses/${businessA.businessId}/customers`,
-      headers: ownerHeaders, payload: { displayName: "Test Customer", phone: "012345678" },
+      headers: ownerHeaders, payload: { displayName: "Test Customer", phone: "012345678", marketingOptIn: true },
     });
     assert.equal(customerResponse.statusCode, 201, customerResponse.body);
     const customer = await prisma.customer.findFirst({
       where: { businessId: businessA.businessId, phone: "012345678" },
     });
     assert.ok(customer, "customer API must persist the tenant-owned customer");
+    assert.equal(customer.marketingOptIn, true);
+    assert.ok(customer.marketingConsentUpdatedAt);
+
+    const campaignResponse = await app.inject({
+      method: "POST",
+      url: `/api/v1/businesses/${businessA.businessId}/marketing/campaigns`,
+      headers: ownerHeaders,
+      payload: { name: "Repeat customer offer", message: "Thanks for shopping with us!", audienceSegment: "ALL", promotionText: "Free coffee on your next visit" },
+    });
+    assert.equal(campaignResponse.statusCode, 201, campaignResponse.body);
+    assert.equal(campaignResponse.json().status, "DRAFT");
+    const campaignId = campaignResponse.json().id;
+    const campaignAudience = await app.inject({
+      method: "GET",
+      url: `/api/v1/businesses/${businessA.businessId}/marketing/campaigns/${campaignId}/audience`,
+      headers: ownerHeaders,
+    });
+    assert.equal(campaignAudience.statusCode, 200, campaignAudience.body);
+    assert.equal(campaignAudience.json().audienceCount, 1);
+    assert.equal(campaignAudience.json().recipients[0].id, customer.id);
+    assert.equal(campaignAudience.json().optedInOnly, true);
 
     const orderResponse = await app.inject({
       method: "POST", url: `/api/v1/businesses/${businessA.businessId}/orders`,
@@ -171,6 +192,52 @@ test("merchant onboarding and tenant workflows persist safely in PostgreSQL", as
     assert.equal(crmCustomers.json()[0].completedOrderCount, 1);
     assert.deepEqual(crmCustomers.json()[0].lifetimeValueByCurrency, { KHR: 5 });
     assert.equal(crmCustomers.json()[0].recentPurchases.length, 1);
+
+    const earnedPoints = await app.inject({
+      method: "POST",
+      url: `/api/v1/businesses/${businessA.businessId}/loyalty/transactions`,
+      headers: ownerHeaders,
+      payload: { customerId: customer.id, type: "EARN", pointsChange: 100, reason: "Purchase reward" },
+    });
+    assert.equal(earnedPoints.statusCode, 201, earnedPoints.body);
+    assert.equal(earnedPoints.json().account.balance, 100);
+    assert.equal(earnedPoints.json().transaction.createdByUserId,
+      (await prisma.user.findUnique({ where: { telegramId: BigInt(ownerId) } })).id);
+
+    const redeemedPoints = await app.inject({
+      method: "POST",
+      url: `/api/v1/businesses/${businessA.businessId}/loyalty/transactions`,
+      headers: ownerHeaders,
+      payload: { customerId: customer.id, type: "REDEEM", pointsChange: -40, reason: "Reward redemption" },
+    });
+    assert.equal(redeemedPoints.statusCode, 201, redeemedPoints.body);
+    assert.equal(redeemedPoints.json().account.balance, 60);
+
+    const excessRedemption = await app.inject({
+      method: "POST",
+      url: `/api/v1/businesses/${businessA.businessId}/loyalty/transactions`,
+      headers: ownerHeaders,
+      payload: { customerId: customer.id, type: "REDEEM", pointsChange: -61, reason: "Excess redemption" },
+    });
+    assert.equal(excessRedemption.statusCode, 409);
+    assert.equal(excessRedemption.json().error, "insufficient_loyalty_points");
+    const loyaltyAccounts = await app.inject({
+      method: "GET", url: `/api/v1/businesses/${businessA.businessId}/loyalty/accounts`, headers: ownerHeaders,
+    });
+    assert.equal(loyaltyAccounts.statusCode, 200);
+    assert.equal(loyaltyAccounts.json().length, 1);
+    assert.equal(loyaltyAccounts.json()[0].balance, 60);
+    assert.equal(loyaltyAccounts.json()[0].transactions.length, 2);
+
+    const staffLoyaltyWrite = await app.inject({
+      method: "POST",
+      url: `/api/v1/businesses/${businessA.businessId}/loyalty/transactions`,
+      headers: staffHeaders,
+      payload: { customerId: customer.id, type: "EARN", pointsChange: 5, reason: "Staff not authorised" },
+    });
+    assert.equal(staffLoyaltyWrite.statusCode, 403);
+
+
     assert.equal(crmCustomers.json()[0].recentPurchases[0].items[0].productName, "Coffee");
 
     const prospectResponse = await app.inject({
@@ -185,6 +252,18 @@ test("merchant onboarding and tenant workflows persist safely in PostgreSQL", as
     assert.equal(noPurchaseSegment.statusCode, 200);
     assert.equal(noPurchaseSegment.json().length, 1);
     assert.equal(noPurchaseSegment.json()[0].displayName, "New Prospect");
+    const audienceAfterProspect = await app.inject({
+      method: "GET", url: `/api/v1/businesses/${businessA.businessId}/marketing/campaigns/${campaignId}/audience`,
+      headers: ownerHeaders,
+    });
+    assert.equal(audienceAfterProspect.statusCode, 200);
+    assert.equal(audienceAfterProspect.json().audienceCount, 1);
+    const archiveCampaign = await app.inject({
+      method: "PATCH", url: `/api/v1/businesses/${businessA.businessId}/marketing/campaigns/${campaignId}`,
+      headers: ownerHeaders, payload: { status: "ARCHIVED" },
+    });
+    assert.equal(archiveCampaign.statusCode, 200);
+    assert.equal(archiveCampaign.json().status, "ARCHIVED");
 
     const paymentResponse = await app.inject({
       method: "POST",
@@ -344,6 +423,9 @@ test("merchant onboarding and tenant workflows persist safely in PostgreSQL", as
       // Remove dependent records in FK-safe order before deleting the tenant.
       await prisma.orderItem.deleteMany({ where: { businessId } });
       await prisma.payment.deleteMany({ where: { businessId } });
+      await prisma.marketingCampaign.deleteMany({ where: { businessId } });
+      await prisma.loyaltyTransaction.deleteMany({ where: { businessId } });
+      await prisma.loyaltyAccount.deleteMany({ where: { businessId } });
       await prisma.booking.deleteMany({ where: { businessId } });
       await prisma.order.deleteMany({ where: { businessId } });
       await prisma.inventoryMovement.deleteMany({ where: { businessId } });
