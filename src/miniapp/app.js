@@ -168,7 +168,7 @@
         heading.append(node("strong", order.orderNumber || order.id, "order-number"));
         heading.append(node("span", order.status, `order-status-badge status-${String(order.status).toLowerCase()}`));
         card.append(heading);
-        card.append(node("strong", `${state.business.currency} ${Number(order.total).toFixed(2)}`, "order-total"));
+        card.append(node("strong", `${order.currency || state.business.currency} ${Number(order.total).toFixed(2)}`, "order-total"));
         if (Array.isArray(order.items) && order.items.length) {
           card.append(node("small", order.items.map((item) => `${item.productName} × ${Number(item.quantity)}`).join(" · "), "order-products"));
         }
@@ -262,7 +262,7 @@
         .forEach(([value, label]) => { const option = node("option", label); option.value = value; method.append(option); });
       form.append(methodLabel, method);
 
-      const amountLabel = node("label", "Amount received"); amountLabel.htmlFor = "payment-amount";
+      const amountLabel = node("label", "Payment amount"); amountLabel.htmlFor = "payment-amount";
       const amount = node("input"); amount.id = "payment-amount"; amount.name = "amount"; amount.type = "number";
       amount.min = "0.01"; amount.step = "0.01"; amount.required = true;
       form.append(amountLabel, amount);
