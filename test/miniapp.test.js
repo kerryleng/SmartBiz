@@ -269,8 +269,63 @@ test("public store page renders active business catalog and hides inactive produ
   assert.ok(response.body.includes("Phnom Penh, Cambodia"));
   assert.ok(response.body.includes("tel:+85512345678"));
   assert.ok(!response.body.includes("http://unsafe.example/image.jpg"));
-  assert.ok(response.body.includes("Products &amp; services"));
+  assert.ok(response.body.includes("Shop our products"));
+  assert.ok(response.body.includes("Shop by category"));
+  assert.ok(response.body.includes("Drinks"));
+  assert.ok(response.body.includes("Official business page"));
   assert.ok(response.body.includes("Join with Telegram"));
+  await app.close();
+});
+
+
+test("restaurant storefront uses menu language and groups menu items by section", async () => {
+  const app = createApiServer({
+    prisma: { business: { findFirst: async () => ({
+      name: "Kerry Cafe",
+      type: "RESTAURANT",
+      phone: "+85512345678",
+      address: "Phnom Penh",
+      currency: "USD",
+      products: [
+        { name: "Iced Latte", description: "Cold coffee", price: "3.50", imageUrl: null, category: { id: "drinks", name: "Drinks" } },
+        { name: "Croissant", description: "Butter pastry", price: "2.50", imageUrl: null, category: { id: "bakery", name: "Bakery" } },
+      ],
+    }) } },
+    botToken: "miniapp-test-token",
+  });
+  const response = await app.inject({ method: "GET", url: "/s/kerry-cafe-a1b2c3d4" });
+  assert.equal(response.statusCode, 200);
+  assert.ok(response.body.includes("Our Menu"));
+  assert.ok(response.body.includes("Browse menu"));
+  assert.ok(response.body.includes("Drinks"));
+  assert.ok(response.body.includes("Bakery"));
+  assert.ok(response.body.includes("Call to order"));
+  assert.ok(response.body.includes('href="#category-drinks"'));
+  assert.ok(response.body.includes("menu-grid"));
+  await app.close();
+});
+
+test("clinic storefront presents a service catalog and contact-to-book action without a false booking promise", async () => {
+  const app = createApiServer({
+    prisma: { business: { findFirst: async () => ({
+      name: "City Clinic",
+      type: "CLINIC",
+      phone: "+85512345678",
+      address: "Phnom Penh",
+      currency: "USD",
+      products: [
+        { name: "Consultation", description: "General consultation", price: "15.00", imageUrl: null, category: { id: "consultations", name: "Consultations" } },
+      ],
+    }) } },
+    botToken: "miniapp-test-token",
+  });
+  const response = await app.inject({ method: "GET", url: "/s/city-clinic-a1b2c3d4" });
+  assert.equal(response.statusCode, 200);
+  assert.ok(response.body.includes("Our Services"));
+  assert.ok(response.body.includes("Browse services"));
+  assert.ok(response.body.includes("Call to book"));
+  assert.ok(response.body.includes("Consultations"));
+  assert.ok(!response.body.includes("Book appointment"));
   await app.close();
 });
 

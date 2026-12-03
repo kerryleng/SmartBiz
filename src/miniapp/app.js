@@ -6,7 +6,7 @@
   const navigationSections = {
     home: [{ view: "overview", label: "Overview" }],
     sales: [{ view: "orders", label: "Orders" }, { view: "payments", label: "Payments" }],
-    catalog: [{ view: "products", label: "Products" }, { view: "inventory", label: "Inventory" }],
+    catalog: [{ view: "products", label: "Catalog" }, { view: "inventory", label: "Inventory" }],
     customers: [{ view: "customers", label: "Customer list" }, { view: "crm", label: "Segments & activity" }, { view: "loyalty", label: "Loyalty" }],
     growth: [{ view: "marketing", label: "Campaigns" }, { view: "retention", label: "Retention" }, { view: "analytics", label: "Analytics" }],
     settings: [{ view: "billing", label: "Billing & plans" }, { view: "profile", label: "Business profile" }, { view: "online-store", label: "Online store" }],
@@ -35,16 +35,27 @@
     if (!response.ok) throw new Error(result?.error || `Request failed (${response.status}).`);
     return result;
   }
+  function catalogLabels() {
+    const type = state.business?.type || "OTHER";
+    if (type === "RESTAURANT") return { primary: "Menu", plural: "Menu items", singular: "menu item", add: "Add menu item", section: "Menu items" };
+    if (type === "CLINIC" || type === "SERVICE") return { primary: "Services", plural: "Services", singular: "service", add: "Add service", section: "Services" };
+    if (type === "ONLINE_SELLER") return { primary: "Shop", plural: "Products", singular: "product", add: "Add product", section: "Products" };
+    return { primary: "Catalog", plural: "Catalog", singular: "item", add: "Add item", section: "Catalog items" };
+  }
+
   function renderNavigation(group, view) {
     document.querySelectorAll("#primary-nav [data-group]").forEach((button) =>
       button.setAttribute("aria-current", button.dataset.group === group ? "page" : "false"));
     $("settings-nav").setAttribute("aria-current", group === "settings" ? "page" : "false");
+    const catalogButton = document.querySelector('#primary-nav [data-group="catalog"]');
+    if (catalogButton) catalogButton.textContent = catalogLabels().primary;
     const sectionNav = $("section-nav");
     sectionNav.replaceChildren();
     const items = navigationSections[group] || navigationSections.home;
     sectionNav.hidden = items.length <= 1;
     items.forEach((item) => {
-      const button = node("button", item.label, "secondary");
+      const label = item.view === "products" ? catalogLabels().plural : item.label;
+      const button = node("button", label, "secondary");
       button.type = "button";
       button.setAttribute("aria-current", item.view === view ? "page" : "false");
       button.addEventListener("click", () => setView(item.view));
@@ -347,32 +358,98 @@
       });
       await loadAnalytics(30);
     } else if (state.view === "products") {
-      const records = await api(base + "/products");
+      const [records, categories] = await Promise.all([
+        api(base + "/products"),
+        api(base + "/categories"),
+      ]);
+      const labels = catalogLabels();
       const form = node("form", undefined, "panel");
       form.dataset.create = "product";
-      form.append(node("h2", "Add a product"));
+      form.append(node("h2", labels.add));
       const fields = [
-        ["name", "Product name", "text", true], ["price", "Price", "number", true],
-        ["sku", "SKU (optional)", "text", false], ["description", "Description (optional)", "text", false],
+        ["name", state.business.type === "RESTAURANT" ? "Menu item name" : state.business.type === "CLINIC" ? "Service name" : "Name", "text", true],
+        ["price", state.business.type === "CLINIC" ? "Price / starting price" : "Price", "number", true],
+        ["sku", "SKU / reference (optional)", "text", false],
+        ["description", "Description (optional)", "text", false],
       ];
       fields.forEach(([name, label, type, required]) => {
         const caption = node("label", label); caption.htmlFor = "product-" + name;
         const input = node("input"); input.id = "product-" + name; input.name = name; input.type = type;
         if (required) input.required = true;
         if (name === "price") { input.min = "0"; input.step = "0.01"; }
+        if (name === "description") input.maxLength = 2000;
         form.append(caption, input);
       });
+
+      const categoryLabel = node("label", state.business.type === "RESTAURANT" ? "Menu section" : "Category");
+      categoryLabel.htmlFor = "product-category";
+      const categorySelect = node("select"); categorySelect.id = "product-category"; categorySelect.name = "categoryId";
+      const uncategorized = node("option", "Uncategorized"); uncategorized.value = ""; categorySelect.append(uncategorized);
+      categories.forEach((category) => {
+        const option = node("option", category.name); option.value = category.id; categorySelect.append(option);
+      });
+      form.append(categoryLabel, categorySelect);
+
       const statusLabel = node("label", "Availability"); statusLabel.htmlFor = "product-status";
       const status = node("select"); status.id = "product-status"; status.name = "status";
       [["DRAFT","Draft"],["ACTIVE","Active"]].forEach(([value,label]) => { const option=node("option",label); option.value=value; status.append(option); });
       form.append(statusLabel,status);
-      const trackLabel = node("label", "Track inventory for this product");
+      const trackLabel = node("label", state.business.type === "RESTAURANT" ? "Track stock for this menu item" : "Track inventory for this item");
       trackLabel.htmlFor = "product-track-inventory";
       const trackInventory = node("input"); trackInventory.id = "product-track-inventory";
       trackInventory.name = "trackInventory"; trackInventory.type = "checkbox";
       form.append(trackLabel, trackInventory);
-      const submit = node("button", "Save product", "primary"); submit.type = "submit"; form.append(submit);
-      root.append(form, listPanel("Products", records, (x) => x.name, (x) => `${state.business.currency} ${x.price} · ${x.status} · ${x.trackInventory ? "Inventory tracked" : "Not tracked"}`));
+      const submit = node("button", "Save " + labels.singular, "primary"); submit.type = "submit"; form.append(submit);
+
+      const categoryPanel = node("section", undefined, "panel");
+      categoryPanel.append(node("h2", state.business.type === "RESTAURANT" ? "Manage menu sections" : "Manage categories"));
+      categoryPanel.append(node("p", "Use categories to organize what customers see on your public store page."));
+      const categoryForm = node("form", undefined, "category-create-form");
+      const newCategoryLabel = node("label", "New category name");
+      const newCategory = node("input"); newCategory.name = "name"; newCategory.required = true; newCategory.maxLength = 160;
+      newCategory.placeholder = state.business.type === "RESTAURANT" ? "e.g. Coffee, Breakfast, Desserts" : "e.g. Featured, Accessories, Consultations";
+      newCategoryLabel.append(newCategory);
+      const categorySubmit = node("button", "Add category", "secondary"); categorySubmit.type = "submit";
+      categoryForm.append(newCategoryLabel, categorySubmit);
+      categoryForm.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        categorySubmit.disabled = true;
+        try {
+          await api(base + "/categories", { method: "POST", body: JSON.stringify({ name: newCategory.value.trim(), sortOrder: categories.length }) });
+          await renderView();
+          message("Category added.", "success");
+        } catch (error) {
+          message(error.message, "error");
+        } finally {
+          categorySubmit.disabled = false;
+        }
+      });
+      categoryPanel.append(categoryForm);
+      const categoryList = node("div");
+      if (!categories.length) categoryList.append(node("p", "No categories yet. Add your first category above."));
+      else categories.forEach((category) => {
+        const row = node("div", undefined, "item");
+        row.append(node("strong", category.name));
+        categoryList.append(row);
+      });
+      categoryPanel.append(categoryList);
+
+      const productList = node("section", undefined, "panel");
+      productList.append(node("h2", labels.section));
+      if (!records.length) productList.append(node("p", "No " + labels.plural.toLowerCase() + " yet. Add your first " + labels.singular + " above."));
+      records.slice(0, 100).forEach((record) => {
+        const row = node("div", undefined, "item product-list-row");
+        row.append(node("strong", record.name));
+        const details = [
+          state.business.currency + " " + record.price,
+          record.category?.name || "Uncategorized",
+          record.status,
+          record.trackInventory ? "Inventory tracked" : "Not tracked",
+        ];
+        row.append(node("small", details.join(" · ")));
+        productList.append(row);
+      });
+      root.append(form, categoryPanel, productList);
     } else if (state.view === "retention") {
       const [snapshot, preview] = await Promise.all([
         api(base + "/retention-automation"),
@@ -1471,6 +1548,7 @@
       if (form.dataset.create === "product") {
         path = "products";
         payload.trackInventory = values.get("trackInventory") === "on";
+        payload.categoryId = String(values.get("categoryId") || "").trim() || null;
       } else if (form.dataset.create === "customer") {
         path = "customers";
         payload.marketingOptIn = values.get("marketingOptIn") === "on";
@@ -1538,7 +1616,7 @@
         : ["profile", "inventory-threshold"].includes(form.dataset.create) ? "PATCH" : "POST";
       await api(`/api/v1/businesses/${id}/${path}`, { method, body: JSON.stringify(payload) });
       const labels = {
-        product: "Product saved.", customer: "Customer saved.", profile: "Business profile updated.",
+        product: catalogLabels().singular.charAt(0).toUpperCase() + catalogLabels().singular.slice(1) + " saved.", customer: "Customer saved.", profile: "Business profile updated.",
         order: "Order created.", inventory: "Stock adjustment saved.", "inventory-threshold": "Low-stock alert saved.",
         payment: "Payment recorded as pending.", "marketing-campaign": "Campaign draft saved.",
         "retention-automation": "Retention automation settings saved.",

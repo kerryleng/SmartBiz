@@ -1418,7 +1418,12 @@ export function createApiServer({
   app.get("/api/v1/businesses/:businessId/products", tenantRoute(roles.read, async ({ context, request, reply }) => {
     const query = parse(z.object({ status: z.enum(["DRAFT", "ACTIVE", "ARCHIVED"]).optional(), limit: z.coerce.number().int().min(1).max(100).default(50) }), request.query);
     if (!query) return sendError(reply, 400, "invalid_query");
-    return prisma.product.findMany({ where: { businessId: context.businessId, ...(query.status ? { status: query.status } : {}) }, take: query.limit, orderBy: { createdAt: "desc" } });
+    return prisma.product.findMany({
+      where: { businessId: context.businessId, ...(query.status ? { status: query.status } : {}) },
+      take: query.limit,
+      orderBy: { createdAt: "desc" },
+      include: { category: { select: { id: true, name: true } } },
+    });
   }));
   app.post("/api/v1/businesses/:businessId/products", tenantRoute(roles.write, async ({ request, context, reply }) => {
     const body = parse(z.object({

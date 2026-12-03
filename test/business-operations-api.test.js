@@ -102,7 +102,8 @@ test("product list is always scoped to the authenticated tenant", async () => {
   const prisma = basePrisma();
   prisma.product = { findMany: async (args) => {
     assert.equal(args.where.businessId, "tenant-one");
-    return [{ id: "product-a", businessId: "tenant-one" }];
+    assert.deepEqual(args.include, { category: { select: { id: true, name: true } } });
+    return [{ id: "product-a", businessId: "tenant-one", category: { id: "category-a", name: "Drinks" } }];
   } };
   const app = createApiServer({ prisma, botToken: token });
   const response = await app.inject({
