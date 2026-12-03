@@ -781,3 +781,130 @@ test("inventory adjustment uses conditional atomic updates and records signed mo
   });
   await app.close();
 });
+
+
+test("CRM summary calculates customer segments from completed tenant orders only", async () => {
+  const prisma = basePrisma();
+  const recent = new Date();
+  const old = new Date(Date.now() - 45 * 86400000);
+  let countArgs;
+  let groupArgs;
+  prisma.customer = { count: async (args) => {
+    countArgs = args;
+    return 5;
+  } };
+  prisma.order = { groupBy: async (args) => {
+    groupArgs = args;
+    return [
+      { customerId: "customer-repeat", _count: { _all: 3 }, _sum: { total: "90.00" }, _max: { createdAt: recent } },
+      { customerId: "customer-new", _count: { _all: 1 }, _sum: { total: "10.00" }, _max: { createdAt: recent } },
+      { customerId: "customer-risk", _count: { _all: 2 }, _sum: { total: "20.00" }, _max: { createdAt: old } },
+    ];
+  } };
+  const app = createApiServer({ prisma, botToken: token });
+  const response = await app.inject({
+    method: "GET", url: "/api/v1/businesses/tenant-one/crm/summary", headers,
+  });
+  assert.equal(response.statusCode, 200, response.body);
+  assert.deepEqual(countArgs.where, { businessId: "tenant-one" });
+  assert.deepEqual(groupArgs.by, ["customerId"]);
+  assert.deepEqual(groupArgs.where, {
+    businessId: "tenant-one", status: "COMPLETED", customerId: { not: null },
+  });
+  assert.deepEqual(response.json(), {
+    totalCustomers: 5,
+    neverPurchased: 2,
+    repeatCustomers: 1,
+    newCustomers: 1,
+    atRiskCustomers: 1,
+    purchasingCustomers: 3,
+    attributedSalesTotal: 120,
+    recencyWindowDays: 30,
+  });
+  await app.close();
+});
+
+test("CRM customer list includes lifetime value and recent completed purchase history", async () => {
+  const prisma = basePrisma();
+  let customerArgs;
+  let groupArgs;
+  const recent = new Date();
+  prisma.customer = { findMany: async (args) => {
+    customerArgs = args;
+    return [
+      {
+        id: "customer-repeat", businessId: "tenant-one", displayName: "Sokha",
+        phone: "012345678", email: "sokha@example.com", notes: "Prefers afternoon",
+        createdAt: recent,
+        orders: [{
+          id: "order-new", orderNumber: "SB-NEW", total: "30.00", currency: "KHR",
+          createdAt: recent, items: [{ productName: "Coffee", quantity: "2.000" }],
+        }],
+      },
+      {
+        id: "customer-never", businessId: "tenant-one", displayName: "Dara",
+        createdAt: recent, orders: [],
+      },
+    ];
+  } };
+  prisma.order = { groupBy: async (args) => {
+    groupArgs = args;
+    return [{
+      customerId: "customer-repeat", _count: { _all: 2 },
+      _sum: { total: "75.00" }, _max: { createdAt: recent },
+    }];
+  } };
+  const app = createApiServer({ prisma, botToken: token });
+  const response = await app.inject({
+    method: "GET",
+    url: "/api/v1/businesses/tenant-one/crm/customers?segment=REPEAT&search=Sokha&limit=25",
+    headers,
+  });
+  assert.equal(response.statusCode, 200, response.body);
+  assert.deepEqual(customerArgs.where, {
+    businessId: "tenant-one",
+    OR: [
+      { displayName: { contains: "Sokha", mode: "insensitive" } },
+      { firstName: { contains: "Sokha", mode: "insensitive" } },
+      { lastName: { contains: "Sokha", mode: "insensitive" } },
+      { phone: { contains: "Sokha" } },
+      { email: { contains: "Sokha", mode: "insensitive" } },
+    ],
+  });
+  assert.equal(customerArgs.take, 25);
+  assert.deepEqual(customerArgs.include.orders.where, {
+    businessId: "tenant-one", status: "COMPLETED",
+  });
+  assert.deepEqual(groupArgs.where, {
+    businessId: "tenant-one", status: "COMPLETED", customerId: { not: null },
+  });
+  assert.equal(response.json().length, 1);
+  assert.equal(response.json()[0].segment, "REPEAT");
+  assert.equal(response.json()[0].completedOrderCount, 2);
+  assert.equal(response.json()[0].lifetimeValue, 75);
+  assert.equal(response.json()[0].recentPurchases[0].orderNumber, "SB-NEW");
+  assert.equal(response.json()[0].recentPurchases[0].items[0].productName, "Coffee");
+  await app.close();
+});
+
+test("CRM rejects unknown customer segments and remains readable by staff", async () => {
+  const prisma = basePrisma("STAFF");
+  let customerQueryCalled = false;
+  prisma.customer = { findMany: async () => { customerQueryCalled = true; return []; } };
+  prisma.order = { groupBy: async () => [] };
+  const app = createApiServer({ prisma, botToken: token });
+  const invalid = await app.inject({
+    method: "GET",
+    url: "/api/v1/businesses/tenant-one/crm/customers?segment=VIP",
+    headers,
+  });
+  assert.equal(invalid.statusCode, 400);
+  assert.equal(customerQueryCalled, false);
+  const allowed = await app.inject({
+    method: "GET",
+    url: "/api/v1/businesses/tenant-one/crm/customers?segment=NO_PURCHASE",
+    headers,
+  });
+  assert.equal(allowed.statusCode, 200);
+  await app.close();
+});
