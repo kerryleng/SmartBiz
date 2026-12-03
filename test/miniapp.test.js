@@ -53,7 +53,9 @@ test("serves Mini App client which sends Telegram initData in authorization head
   assert.ok(response.body.includes("Campaign performance"));
   assert.ok(response.body.includes("Loyalty engagement"));
   assert.ok(response.body.includes("Last 90 days"));
-  assert.ok(response.body.includes("revenueAttributionAvailable"));
+  assert.ok(response.body.includes("Customers who clicked"));
+  assert.ok(response.body.includes("Click-to-customer conversion"));
+  assert.ok(response.body.includes("attributionWindowDays"));
   assert.ok(response.body.includes("/marketing/"));
   assert.ok(response.body.includes("/loyalty/"));
   assert.ok(response.body.includes("Customer explicitly agreed to receive marketing updates"));
@@ -65,6 +67,8 @@ test("serves Mini App client which sends Telegram initData in authorization head
   assert.ok(response.body.includes("Create a campaign draft"));
   assert.ok(response.body.includes("Preview audience"));
   assert.ok(response.body.includes("Send Telegram campaign"));
+  assert.ok(response.body.includes("View results"));
+  assert.ok(response.body.includes("/performance"));
   assert.ok(response.body.includes("/telegram-link"));
   assert.ok(response.body.includes("Create Telegram link"));
   assert.ok(response.body.includes("telegramLinkedCount"));
