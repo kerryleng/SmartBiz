@@ -270,7 +270,7 @@ test("profile updates are owner/admin-only and server-scoped", async () => {
 test("role matrix: staff reads but cannot write; manager writes but cannot administer", async () => {
   const staff = basePrisma("STAFF");
   staff.product = { findMany: async ({ where }) => {
-    assert.deepEqual(where, { businessId: "tenant-one", status: undefined });
+    assert.deepEqual(where, { businessId: "tenant-one" });
     return [{ id: "p1", businessId: "tenant-one" }];
   }, create: async () => { throw new Error("staff write must be denied"); } };
   const staffApp = createApiServer({ prisma: staff, botToken: token });
