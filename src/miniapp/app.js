@@ -53,18 +53,28 @@
     sectionNav.replaceChildren();
     const serviceBusiness = ["SERVICE", "CLINIC"].includes(state.business?.type);
     const items = (navigationSections[group] || navigationSections.home).filter((item) => {
-      if (item.view === "inventory") return !serviceBusiness;
-      if (["bookings", "availability"].includes(item.view)) return serviceBusiness;
+      if (serviceBusiness) {
+        if (["orders", "payments", "inventory"].includes(item.view)) return false;
+        if (["bookings", "availability"].includes(item.view)) return true;
+      } else {
+        if (["bookings", "availability"].includes(item.view)) return false;
+        if (item.view === "inventory") return true;
+      }
       return true;
     });
     const homeButton = document.querySelector('#primary-nav [data-group="home"]');
     const salesButton = document.querySelector('#primary-nav [data-group="sales"]');
+    const customersButton = document.querySelector('#primary-nav [data-group="customers"]');
     if (homeButton) homeButton.textContent = serviceBusiness ? "Calendar" : "Home";
     if (salesButton) salesButton.textContent = serviceBusiness ? "Appointments" : "Sales";
     if (catalogButton) catalogButton.textContent = serviceBusiness ? "Services" : catalogLabels().primary;
+    if (customersButton) customersButton.textContent = serviceBusiness ? "Clients" : "Customers";
     sectionNav.hidden = items.length <= 1;
     items.forEach((item) => {
-      const label = item.view === "products" ? catalogLabels().plural : item.label;
+      const label = item.view === "products" ? catalogLabels().plural
+        : serviceBusiness && item.view === "customers" ? "Client list"
+        : serviceBusiness && item.view === "crm" ? "Client insights"
+        : item.label;
       const button = node("button", label, "secondary");
       button.type = "button";
       button.setAttribute("aria-current", item.view === view ? "page" : "false");
@@ -73,7 +83,9 @@
     });
   }
   function setView(view) {
-    if (view === "inventory" && ["SERVICE", "CLINIC"].includes(state.business?.type)) view = "overview";
+    const serviceBusiness = ["SERVICE", "CLINIC"].includes(state.business?.type);
+    if (view === "inventory" && serviceBusiness) view = "overview";
+    if (serviceBusiness && ["orders", "payments"].includes(view)) view = "bookings";
     state.view = view;
     const group = viewGroups[view] || "home";
     state.navGroup = group;
@@ -92,6 +104,72 @@
       panel.append(item);
     });
     return panel;
+  }
+
+  function addPlusAction(panel, form, label, options = {}) {
+    const openOnLoad = options.open === true;
+    let headingRow = Array.from(panel.children).find((child) => child.classList?.contains("panel-heading-row"));
+    if (!headingRow) {
+      const heading = Array.from(panel.children).find((child) => child.tagName === "H2");
+      if (!heading) throw new Error("A create action requires a panel heading.");
+      headingRow = node("div", undefined, "panel-heading-row");
+      heading.replaceWith(headingRow);
+      headingRow.append(heading);
+    }
+    let actions = Array.from(headingRow.children).find((child) => child.classList?.contains("panel-heading-actions"));
+    if (!actions) {
+      actions = node("div", undefined, "panel-heading-actions");
+      headingRow.append(actions);
+    }
+    const toggle = node("button", openOnLoad ? "×" : "+", "icon-button");
+    toggle.type = "button";
+    toggle.title = label;
+    toggle.setAttribute("aria-label", label);
+    toggle.setAttribute("aria-expanded", String(openOnLoad));
+    actions.append(toggle);
+
+    if (form.parentElement !== panel) {
+      const inlineForms = Array.from(panel.children).filter((child) => child.classList?.contains("inline-create-form"));
+      const lastInlineForm = inlineForms[inlineForms.length - 1];
+      panel.insertBefore(form, lastInlineForm ? lastInlineForm.nextSibling : headingRow.nextSibling);
+    }
+    form.classList.remove("panel");
+    form.classList.add("inline-create-form");
+    form.hidden = !openOnLoad;
+    toggle.addEventListener("click", () => {
+      const open = form.hidden;
+      form.hidden = !open;
+      toggle.textContent = open ? "×" : "+";
+      toggle.setAttribute("aria-expanded", String(open));
+      if (open) form.querySelector("input:not([type='hidden']), select, textarea")?.focus({ preventScroll: true });
+    });
+    return toggle;
+  }
+
+  function addStandalonePlusAction(form, label) {
+    const heading = Array.from(form.children).find((child) => child.tagName === "H2");
+    const headingRow = node("div", undefined, "panel-heading-row");
+    if (heading) headingRow.append(heading);
+    const actions = node("div", undefined, "panel-heading-actions");
+    const toggle = node("button", "+", "icon-button");
+    toggle.type = "button";
+    toggle.title = label;
+    toggle.setAttribute("aria-label", label);
+    toggle.setAttribute("aria-expanded", "false");
+    actions.append(toggle);
+    headingRow.append(actions);
+    const content = node("div", undefined, "collapsible-form-content");
+    Array.from(form.children).filter((child) => child !== heading).forEach((child) => content.append(child));
+    form.replaceChildren(headingRow, content);
+    content.hidden = true;
+    form.classList.add("collapsible-settings-form");
+    toggle.addEventListener("click", () => {
+      const open = content.hidden;
+      content.hidden = !open;
+      toggle.textContent = open ? "×" : "+";
+      toggle.setAttribute("aria-expanded", String(open));
+      if (open) content.querySelector("input:not([type='hidden']), select, textarea")?.focus({ preventScroll: true });
+    });
   }
   async function loadBusinesses() {
     show("loading");
@@ -946,6 +1024,7 @@
         categoryList.append(row);
       });
       categoryPanel.append(categoryList);
+      addPlusAction(categoryPanel, categoryForm, "Add category");
 
       const productList = node("section", undefined, "panel");
       productList.append(node("h2", labels.section));
@@ -986,7 +1065,8 @@
         }
         productList.append(row);
       });
-      root.append(form, categoryPanel, productList);
+      addPlusAction(productList, form, editingRecord ? "Close item editor" : labels.add, { open: Boolean(editingRecord) });
+      root.append(categoryPanel, productList);
     } else if (state.view === "retention") {
       const [snapshot, preview] = await Promise.all([
         api(base + "/retention-automation"),
@@ -1114,6 +1194,7 @@
         if (run.lastError) row.append(node("small", run.lastError, "error"));
         history.append(row);
       });
+      addStandalonePlusAction(form, "Configure retention automation");
       root.append(form,previewPanel,history);
     } else if (state.view === "crm") {
       const summary = await api(base + "/crm/summary");
@@ -1412,7 +1493,8 @@
         card.append(actions);
         campaignPanel.append(card);
       });
-      root.append(form,campaignPanel,previewPanel);
+      addPlusAction(campaignPanel, form, "Create campaign");
+      root.append(campaignPanel,previewPanel);
     } else if (state.view === "loyalty") {
       const [accounts, customers] = await Promise.all([api(base + "/loyalty/accounts"),api(base + "/customers?limit=100")]);
       const form = node("form", undefined, "panel");
@@ -1464,25 +1546,27 @@
         });
         accountsPanel.append(card);
       });
-      root.append(form,accountsPanel);
+      addPlusAction(accountsPanel, form, "Record loyalty points");
+      root.append(accountsPanel);
     } else if (state.view === "customers") {
       const records = await api(base + "/customers");
       const form = node("form", undefined, "panel");
       form.dataset.create = "customer";
-      form.append(node("h2", "Add a customer"));
-      [["displayName","Customer name","text"],["phone","Phone","tel"],["email","Email","email"]].forEach(([name,label,type]) => {
+      const serviceBusiness = ["SERVICE", "CLINIC"].includes(state.business.type);
+      form.append(node("h2", serviceBusiness ? "Add a client" : "Add a customer"));
+      [["displayName",serviceBusiness ? "Client name" : "Customer name","text"],["phone","Phone","tel"],["email","Email","email"]].forEach(([name,label,type]) => {
         const caption = node("label", label); caption.htmlFor = "customer-" + name;
         const input = node("input"); input.id = "customer-" + name; input.name = name; input.type = type;
         if (name === "displayName") input.required = true;
         form.append(caption,input);
       });
-      const consentLabel = node("label", "Customer explicitly agreed to receive marketing updates");
+      const consentLabel = node("label", serviceBusiness ? "Client explicitly agreed to receive marketing updates" : "Customer explicitly agreed to receive marketing updates");
       consentLabel.htmlFor = "customer-marketing-opt-in";
       const consent = node("input"); consent.id = "customer-marketing-opt-in"; consent.name = "marketingOptIn"; consent.type = "checkbox";
       form.append(consentLabel,consent,node("p","Only opt a customer in after they have explicitly agreed. Existing preferences can be updated below."));
       const submit = node("button", "Save customer", "primary"); submit.type = "submit"; form.append(submit);
       const customerPanel = node("section", undefined, "panel");
-      customerPanel.append(node("h2", "Customer list"));
+      customerPanel.append(node("h2", serviceBusiness ? "Client list" : "Customer list"));
       if (!records.length) customerPanel.append(node("p", "No customers yet."));
       const canManageConsent = ["OWNER","ADMIN","MANAGER"].includes(state.business.role);
       records.forEach((customer) => {
@@ -1535,7 +1619,8 @@
         }
         customerPanel.append(card);
       });
-      root.append(form,customerPanel);
+      addPlusAction(customerPanel, form, serviceBusiness ? "Add client" : "Add customer");
+      root.append(customerPanel);
     } else if (state.view === "orders") {
       const [records, products, customers] = await Promise.all([api(base + "/orders"), api(base + "/products?status=ACTIVE"), api(base + "/customers")]);
       const form = node("form", undefined, "panel"); form.dataset.create = "order";
@@ -1675,7 +1760,8 @@
         }
         ordersPanel.append(card);
       });
-      root.append(form, ordersPanel);
+      addPlusAction(ordersPanel, form, "Create order");
+      root.append(ordersPanel);
     } else if (state.view === "payments") {
       const [records, orders] = await Promise.all([api(base + "/payments"), api(base + "/orders")]);
       const reservedByOrder = new Map();
@@ -1791,7 +1877,8 @@
         }
         paymentsPanel.append(card);
       });
-      root.append(form, paymentsPanel);
+      addPlusAction(paymentsPanel, form, "Record payment");
+      root.append(paymentsPanel);
     } else if (state.view === "inventory") {
       const [records, products, movements] = await Promise.all([
         api(base + "/inventory"), api(base + "/products"), api(base + "/inventory/movements?limit=30"),
@@ -1881,7 +1968,9 @@
         if (movement.createdAt) row.append(node("small", new Date(movement.createdAt).toLocaleString(), "order-history"));
         movementPanel.append(row);
       });
-      root.append(adjustment, thresholds, stockPanel, movementPanel);
+      addPlusAction(stockPanel, adjustment, "Adjust stock");
+      addPlusAction(stockPanel, thresholds, "Set low-stock alert");
+      root.append(stockPanel, movementPanel);
 
     } else if (state.view === "billing") {
       const snapshot = await api(base + "/subscription/billing");

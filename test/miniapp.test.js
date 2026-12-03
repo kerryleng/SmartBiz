@@ -73,6 +73,12 @@ test("serves Mini App client which sends Telegram initData in authorization head
   assert.ok(response.headers["content-type"].includes("javascript"));
   assert.ok(response.body.includes("Authorization: `tma ${state.initData}`"));
   assert.ok(response.body.includes("navigationSections"));
+  assert.ok(response.body.includes("addPlusAction"));
+  assert.ok(response.body.includes("addStandalonePlusAction"));
+  assert.ok(response.body.includes("aria-expanded"));
+  assert.ok(response.body.includes("inline-create-form"));
+  assert.ok(response.body.includes('"orders", "payments", "inventory"'));
+  assert.ok(response.body.includes('"Client list"'));
   assert.ok(response.body.includes("Needs your attention"));
   assert.ok(response.body.includes("Revenue & customer behaviour"));
   assert.ok(response.body.includes("SMART AI INTELLIGENCE"));
