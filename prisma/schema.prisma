@@ -128,6 +128,11 @@ enum LoyaltyTransactionType {
   ADJUST
 }
 
+enum MembershipCardStatus {
+  ACTIVE
+  SUSPENDED
+}
+
 enum CampaignDeliveryStatus {
   SENDING
   SENT
@@ -223,6 +228,8 @@ model Business {
   retentionRuns CustomerRetentionRun[]
   retentionContacts CustomerRetentionContact[]
   pilotLeads MerchantPilotLead[]
+  membershipCards MembershipCard[]
+  registrationChallenges CustomerRegistrationChallenge[]
 
   @@index([type, isActive])
   @@index([createdByUserId])
@@ -367,6 +374,7 @@ model Customer {
   notes       String?
   marketingOptIn Boolean @default(false)
   marketingConsentUpdatedAt DateTime?
+  phoneVerifiedAt DateTime?
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 
@@ -379,11 +387,49 @@ model Customer {
   campaignAttributions CampaignAttribution[]
   offerRedemptions CampaignOfferRedemption[]
   retentionContacts CustomerRetentionContact[]
+  membershipCard MembershipCard?
 
   @@unique([businessId, id])
   @@unique([businessId, telegramId])
   @@index([businessId, phone])
   @@index([businessId, createdAt])
+}
+
+
+model MembershipCard {
+  id           String               @id @default(cuid())
+  businessId   String
+  customerId   String
+  memberNumber String
+  qrTokenHash  String               @unique
+  status       MembershipCardStatus @default(ACTIVE)
+  createdAt    DateTime             @default(now())
+  updatedAt    DateTime             @updatedAt
+
+  business Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  customer Customer @relation(fields: [businessId, customerId], references: [businessId, id], onDelete: Cascade)
+
+  @@unique([businessId, id])
+  @@unique([businessId, customerId])
+  @@unique([businessId, memberNumber])
+  @@index([businessId, status, createdAt])
+}
+
+model CustomerRegistrationChallenge {
+  id                 String   @id @default(cuid())
+  businessId         String
+  phoneHash          String
+  challengeTokenHash String   @unique
+  expiresAt          DateTime
+  checkAttempts      Int      @default(0)
+  consumedAt         DateTime?
+  createdAt          DateTime @default(now())
+
+  business Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+
+  @@index([businessId, phoneHash, createdAt])
+  @@index([phoneHash, createdAt])
+  @@index([expiresAt, consumedAt])
 }
 
 model Order {

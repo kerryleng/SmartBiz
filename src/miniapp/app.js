@@ -877,6 +877,8 @@
         card.append(node("strong", name));
         const contact = [customer.phone,customer.email].filter(Boolean).join(" · ");
         if (contact) card.append(node("small", contact, "crm-contact"));
+        if (customer.phoneVerifiedAt) card.append(node("small", "Phone verified", "crm-contact"));
+        if (customer.membershipCard?.status === "ACTIVE") card.append(node("small", "Membership: " + customer.membershipCard.memberNumber, "crm-contact"));
         card.append(node("small", customer.marketingOptIn ? "Marketing: opted in" : "Marketing: not opted in", "crm-contact"));
         card.append(node("small", customer.telegramLinked ? "Telegram: linked" : "Telegram: not linked", "crm-contact"));
         if (customer.marketingConsentUpdatedAt) {
