@@ -120,6 +120,11 @@ enum CampaignRecipientStatus {
   SKIPPED
 }
 
+enum CampaignOfferType {
+  PERCENT
+  FIXED
+}
+
 enum CampaignOfferRedemptionStatus {
   RESERVED
   REDEEMED
@@ -480,7 +485,7 @@ model MarketingCampaign {
   message         String                   @db.Text
   audienceSegment MarketingAudienceSegment @default(ALL)
   promotionText   String?                  @db.VarChar(240)
-  offerType       String?                  @db.VarChar(16)
+  offerType       CampaignOfferType?
   discountValue   Decimal?                 @db.Decimal(12, 2)
   maxDiscount     Decimal?                 @db.Decimal(12, 2)
   maxRedemptions  Int?
@@ -653,6 +658,7 @@ model CampaignOfferRedemption {
 
   @@unique([businessId, id])
   @@unique([businessId, campaignId, customerId])
+  @@unique([businessId, attributionId])
   @@unique([businessId, orderId])
   @@index([businessId, campaignId, status])
   @@index([businessId, customerId, status])
