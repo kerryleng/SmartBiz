@@ -952,6 +952,7 @@ test("campaign drafts are tenant-owned and audience previews include only opted-
   const prisma = basePrisma();
   let campaignData;
   let audienceWhere;
+  let linkedAudienceWhere;
   prisma.user = { findUnique: async () => ({ id: "user-one" }) };
   prisma.marketingCampaign = {
     create: async ({ data }) => { campaignData = data; return { id: "campaign-new", status: "DRAFT", ...data }; },
@@ -970,10 +971,20 @@ test("campaign drafts are tenant-owned and audience previews include only opted-
     ];
   } };
   prisma.customer = {
-    count: async ({ where }) => { audienceWhere = where; return 1; },
+    count: async ({ where }) => {
+      if (where.telegramId) {
+        linkedAudienceWhere = where;
+        return 1;
+      }
+      audienceWhere = where;
+      return 1;
+    },
     findMany: async ({ where }) => {
       assert.deepEqual(where, audienceWhere);
-      return [{ id: "customer-repeat", displayName: "Sokha", phone: "012345678", marketingConsentUpdatedAt: new Date() }];
+      return [{
+        id: "customer-repeat", displayName: "Sokha", phone: "012345678",
+        marketingConsentUpdatedAt: new Date(), telegramId: 123456n,
+      }];
     },
   };
   const app = createApiServer({ prisma, botToken: token });
@@ -990,9 +1001,15 @@ test("campaign drafts are tenant-owned and audience previews include only opted-
   });
   assert.equal(audience.statusCode, 200, audience.body);
   assert.equal(audience.json().audienceCount, 1);
+  assert.equal(audience.json().telegramLinkedCount, 1);
   assert.equal(audience.json().optedInOnly, true);
+  assert.equal(audience.json().recipients[0].telegramLinked, true);
   assert.deepEqual(audienceWhere, {
     businessId: "tenant-one", marketingOptIn: true, id: { in: ["customer-repeat"] },
+  });
+  assert.deepEqual(linkedAudienceWhere, {
+    businessId: "tenant-one", marketingOptIn: true, telegramId: { not: null },
+    id: { in: ["customer-repeat"] },
   });
   await app.close();
 });
