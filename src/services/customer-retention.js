@@ -51,9 +51,12 @@ export function createCustomerRetentionRunner({
     try {
       const current = await prisma.customerRetentionAutomation.findUnique({
         where: { id: automationId },
-        select: { id: true, businessId: true, enabled: true, nextRunAt: true },
+        select: { id: true, businessId: true, enabled: true, nextRunAt: true, lastRunAt: true },
       });
-      if (!current?.enabled || (!force && (!current.nextRunAt || current.nextRunAt > now))) {
+      const ranWithin24Hours = current?.lastRunAt
+        && now.getTime() - new Date(current.lastRunAt).getTime() < DAY_MS;
+      if (!current?.enabled || ranWithin24Hours
+        || (!force && (!current.nextRunAt || current.nextRunAt > now))) {
         return { status: "NOT_DUE" };
       }
       businessId = current.businessId;
@@ -63,7 +66,9 @@ export function createCustomerRetentionRunner({
           id: automationId,
           businessId,
           enabled: true,
-          ...(force ? {} : { nextRunAt: { lte: now } }),
+          nextRunAt: current.nextRunAt,
+          lastRunAt: current.lastRunAt,
+          ...(!force ? { nextRunAt: { lte: now } } : {}),
         },
         data: { nextRunAt, lastRunAt: now },
       });
