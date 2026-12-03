@@ -178,11 +178,16 @@
           metricCard(data.campaigns.clickCount, "Total offer-link visits"),
           metricCard(data.campaigns.convertedCustomers, "Customers converted"),
           metricCard(data.campaigns.convertedOrders, "Attributed completed orders"),
+          metricCard(data.campaigns.reservedOffers, "Offers reserved"),
+          metricCard(data.campaigns.redeemedOffers, "Offers redeemed"),
           metricCard(percent(data.campaigns.conversionRate), "Click-to-customer conversion"),
         );
         campaignPanel.append(campaignStats);
         data.campaigns.attributedRevenueByCurrency.forEach((row) => {
           campaignPanel.append(metricCard(amount(row.currency,row.revenue), `Attributed sales · ${row.currency}`));
+        });
+        data.campaigns.discountsAppliedByCurrency.forEach((row) => {
+          campaignPanel.append(metricCard(amount(row.currency,row.discountAmount), `Discounts applied · ${row.currency}`));
         });
         const attributionNotice = node("p",
           `Attribution uses last-click: the order must belong to the same customer and be created within ${data.campaigns.attributionWindowDays} days after clicking a delivered offer link. Only completed orders count.`);
@@ -464,6 +469,8 @@
                 [performance.clickCount, "Total link visits"],
                 [performance.convertedCustomers, "Customers converted"],
                 [performance.convertedOrders, "Completed orders attributed"],
+                [performance.reservedRedemptions, "Offers reserved"],
+                [performance.redeemedOffers, "Offers redeemed"],
                 [`${Number(performance.conversionRate).toFixed(1)}%`, "Click-to-customer conversion"],
               ].forEach(([value,label]) => resultStats.append(resultMetric(value,label)));
               previewPanel.append(resultStats);
@@ -474,6 +481,9 @@
                   previewPanel.append(node("p", `Attributed sales: ${row.currency} ${Number(row.revenue).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2})} · ${row.orderCount} orders`));
                 });
               }
+              performance.discountsAppliedByCurrency.forEach((row) => {
+                previewPanel.append(node("p", `Discounts applied: ${row.currency} ${Number(row.discountAmount).toFixed(2)} · ${row.redemptionCount} redemptions`));
+              });
               previewPanel.append(node("small", `Last-click attribution · ${performance.attributionWindowDays}-day window · Only completed orders count`, "crm-contact"));
               previewPanel.scrollIntoView({ behavior: "smooth", block: "start" });
             } catch (error) { message(error.message, "error"); }
