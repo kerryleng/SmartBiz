@@ -3940,7 +3940,7 @@ export function createApiServer({
       });
       await createSmartEventOutbox(tx, { businessId: context.businessId, eventKey: "booking:" + bookingId + ":status:" + body.status, eventType: body.status === "CANCELED" ? "BOOKING_CANCELED" : "BOOKING_STATUS_CHANGED", title: body.status === "CANCELED" ? "Booking cancelled" : "Booking updated", body: booking.serviceName + " · " + body.status, metadata: { bookingId, status: body.status } });
       return booking;
-    });
+    }, { isolationLevel: "Serializable" });
     if (!updated) return sendError(reply, 404, "booking_not_found_or_closed");
     return updated;
   }));
