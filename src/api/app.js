@@ -3993,6 +3993,12 @@ export function createApiServer({
       if (!product.trackInventory) throw Object.assign(new Error("Inventory tracking is not enabled."), { code: "INVENTORY_NOT_ENABLED" });
 
       const where = { businessId: context.businessId, productId: body.productId };
+      const previousItem = await tx.inventoryItem.findUnique({
+        where: { businessId_productId: where },
+        select: { quantity: true, lowStockAt: true },
+      });
+      const wasLowStock = Boolean(previousItem && previousItem.lowStockAt !== null
+        && Number(previousItem.quantity) <= Number(previousItem.lowStockAt));
       await tx.inventoryItem.upsert({
         where: { businessId_productId: where },
         create: { ...where, quantity: "0.000", unit: body.unit },
@@ -4026,11 +4032,19 @@ export function createApiServer({
         quantity: body.quantityChange.toFixed(3),
         reason: body.reason || null,
       } });
-      return {
-        ...item,
-        lowStock: item.lowStockAt !== null && Number(item.quantity) <= Number(item.lowStockAt),
-      };
+      const lowStock = item.lowStockAt !== null && Number(item.quantity) <= Number(item.lowStockAt);
+      return { ...item, lowStock, becameLowStock: lowStock && !wasLowStock };
     }, { isolationLevel: "Serializable" });
+    if (result.becameLowStock) {
+      await queueSmartEvent({
+        businessId: context.businessId,
+        eventKey: "inventory:" + body.productId + ":low:" + result.updatedAt.toISOString(),
+        eventType: "INVENTORY_LOW",
+        title: "Low stock alert",
+        body: (result.product?.name || "A tracked product") + " has " + Number(result.quantity).toFixed(3) + " " + (result.unit || "units") + " remaining (threshold " + Number(result.lowStockAt).toFixed(3) + ").",
+        metadata: { productId: body.productId },
+      }, request);
+    }
     return reply.code(200).send(result);
   }));
 
