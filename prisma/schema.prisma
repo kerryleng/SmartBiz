@@ -289,7 +289,7 @@ model OrderItem {
   createdAt   DateTime @default(now())
 
   order   Order    @relation(fields: [businessId, orderId], references: [businessId, id], onDelete: Cascade)
-  product Product? @relation(fields: [businessId, productId], references: [businessId, id], onDelete: SetNull)
+  product Product? @relation(fields: [businessId, productId], references: [businessId, id], onDelete: Restrict)
 
   @@index([businessId, orderId])
 }
@@ -310,7 +310,7 @@ model Payment {
   updatedAt          DateTime      @updatedAt
 
   business Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
-  order    Order?   @relation(fields: [businessId, orderId], references: [businessId, id], onDelete: SetNull)
+  order    Order?   @relation(fields: [businessId, orderId], references: [businessId, id], onDelete: Restrict)
 
   @@unique([businessId, id])
   @@index([businessId, status, createdAt])
@@ -364,7 +364,7 @@ model Booking {
   updatedAt   DateTime      @updatedAt
 
   business Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
-  customer Customer? @relation(fields: [businessId, customerId], references: [businessId, id], onDelete: SetNull)
+  customer Customer? @relation(fields: [businessId, customerId], references: [businessId, id], onDelete: Restrict)
 
   @@unique([businessId, id])
   @@unique([businessId, reference])
