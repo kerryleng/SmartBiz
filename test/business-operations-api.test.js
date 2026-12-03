@@ -130,3 +130,50 @@ test("order list is scoped to the active tenant", async () => {
   assert.equal(response.json()[0].businessId, "tenant-one");
   await app.close();
 });
+
+test("product creation assigns the authenticated tenant and validates input", async () => {
+  const prisma = basePrisma();
+  prisma.product = { create: async ({ data }) => {
+    assert.equal(data.businessId, "tenant-one");
+    assert.equal(data.name, "Coffee");
+    assert.equal(data.price, "2.50");
+    return { id: "product-new", ...data };
+  } };
+  const app = createApiServer({ prisma, botToken: token });
+  const response = await app.inject({
+    method: "POST", url: "/api/v1/businesses/tenant-one/products", headers,
+    payload: { name: "Coffee", price: 2.5, status: "ACTIVE" },
+  });
+  assert.equal(response.statusCode, 201);
+  assert.equal(response.json().businessId, "tenant-one");
+  const invalid = await app.inject({
+    method: "POST", url: "/api/v1/businesses/tenant-one/products", headers,
+    payload: { name: "", price: -1, businessId: "tenant-two" },
+  });
+  assert.equal(invalid.statusCode, 400);
+  await app.close();
+});
+
+test("customer creation assigns tenant on server and rejects staff role", async () => {
+  const prisma = basePrisma();
+  prisma.customer = { create: async ({ data }) => {
+    assert.equal(data.businessId, "tenant-one");
+    return { id: "customer-new", ...data };
+  } };
+  const app = createApiServer({ prisma, botToken: token });
+  const created = await app.inject({
+    method: "POST", url: "/api/v1/businesses/tenant-one/customers", headers,
+    payload: { displayName: "Sokha", phone: "012345678" },
+  });
+  assert.equal(created.statusCode, 201);
+  assert.equal(created.json().businessId, "tenant-one");
+  await app.close();
+
+  const staffApp = createApiServer({ prisma: basePrisma("STAFF"), botToken: token });
+  const denied = await staffApp.inject({
+    method: "POST", url: "/api/v1/businesses/tenant-one/customers", headers,
+    payload: { displayName: "Not allowed" },
+  });
+  assert.equal(denied.statusCode, 403);
+  await staffApp.close();
+});
