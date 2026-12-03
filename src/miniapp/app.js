@@ -253,7 +253,7 @@
       promotion.maxLength = 240; promotion.placeholder = "e.g. 10% off until 31 December";
       form.append(nameLabel,name,audienceLabel,audience,messageLabel,campaignMessage,promotionLabel,promotion);
       const save = node("button", "Save campaign draft", "primary"); save.type = "submit"; form.append(save);
-      form.append(node("p", "Drafts do not send messages. Audience previews include only customers who explicitly opted in. Promotions are campaign copy; checkout discount validation is not enabled."));
+      form.append(node("p", "Campaigns are drafts until an authorised merchant chooses Send Telegram campaign and confirms. Delivery is limited to customers with both recorded marketing consent and a linked Telegram account."));
       const campaignPanel = node("section", undefined, "panel");
       campaignPanel.append(node("h2", "Campaign library"));
       if (!campaigns.length) campaignPanel.append(node("p", "No campaigns yet."));
@@ -274,7 +274,8 @@
           try {
             const audienceData = await api(base + `/marketing/campaigns/${encodeURIComponent(campaign.id)}/audience`);
             previewPanel.replaceChildren(node("h2", "Audience preview"));
-            previewPanel.append(node("strong", `${audienceData.audienceCount} opted-in customers`, "order-total"));
+            previewPanel.append(node("strong", `${audienceData.telegramLinkedCount} Telegram-linked and opted-in customers`, "order-total"));
+            previewPanel.append(node("small", `${audienceData.audienceCount} customers opted in · ${audienceData.telegramLinkedCount} linked to Telegram`, "crm-contact"));
             previewPanel.append(node("small", `Segment: ${audienceData.audienceSegment.replaceAll("_", " ")} · Preview limit: 100`, "crm-contact"));
             if (!audienceData.recipients.length) previewPanel.append(node("p", "No opted-in customers currently match this segment."));
             audienceData.recipients.forEach((recipient) => {
@@ -287,6 +288,13 @@
           } catch (error) { message(error.message, "error"); }
           finally { preview.disabled = false; }
         });
+        if (campaign.delivery) {
+          const delivery = campaign.delivery;
+          card.append(node("small",
+            `Delivery: ${delivery.status} · ${delivery.sentCount}/${delivery.audienceCount} sent · ${delivery.failedCount} failed · ${delivery.skippedCount} skipped`,
+            "crm-contact"));
+          if (delivery.startedAt) card.append(node("small", `Started: ${new Date(delivery.startedAt).toLocaleString()}`, "crm-contact"));
+        }
         const copy = node("button", "Copy message", "secondary"); copy.type = "button";
         copy.addEventListener("click", async () => {
           const textToCopy = [campaign.message,campaign.promotionText].filter(Boolean).join("\n\n");
@@ -294,6 +302,33 @@
           catch { message("Clipboard access is unavailable in this view.", "error"); }
         });
         actions.append(preview,copy);
+        if (campaign.status === "DRAFT" && !campaign.delivery) {
+          const send = node("button", "Send Telegram campaign", "primary");
+          send.type = "button";
+          send.addEventListener("click", async () => {
+            send.disabled = true;
+            try {
+              const audienceData = await api(base + `/marketing/campaigns/${encodeURIComponent(campaign.id)}/audience`);
+              const count = audienceData.telegramLinkedCount || 0;
+              if (!count) {
+                message("No customers are both opted in and linked to Telegram.", "error");
+                return;
+              }
+              const confirmed = window.confirm(
+                `Send this campaign to ${count} opted-in, Telegram-linked customers? This campaign can only be sent once.`,
+              );
+              if (!confirmed) return;
+              const delivery = await api(base + `/marketing/campaigns/${encodeURIComponent(campaign.id)}/send`, {
+                method: "POST", body: JSON.stringify({}),
+              });
+              message(`Telegram campaign finished: ${delivery.sentCount} sent, ${delivery.failedCount} failed, ${delivery.skippedCount} skipped.`,
+                delivery.failedCount ? "error" : "success");
+              await renderView();
+            } catch (error) { message(error.message, "error"); }
+            finally { send.disabled = false; }
+          });
+          actions.append(send);
+        }
         if (campaign.status === "DRAFT") {
           const archive = node("button", "Archive", "secondary"); archive.type = "button";
           archive.addEventListener("click", async () => {
@@ -390,6 +425,7 @@
         const contact = [customer.phone,customer.email].filter(Boolean).join(" · ");
         if (contact) card.append(node("small", contact, "crm-contact"));
         card.append(node("small", customer.marketingOptIn ? "Marketing: opted in" : "Marketing: not opted in", "crm-contact"));
+        card.append(node("small", customer.telegramLinked ? "Telegram: linked" : "Telegram: not linked", "crm-contact"));
         if (customer.marketingConsentUpdatedAt) {
           card.append(node("small", `Preference updated: ${new Date(customer.marketingConsentUpdatedAt).toLocaleString()}`, "crm-contact"));
         }
@@ -408,6 +444,26 @@
           } catch (error) { message(error.message, "error"); consentButton.disabled = false; }
         });
         card.append(consentButton);
+        if (customer.marketingOptIn && !customer.telegramLinked && canManageConsent) {
+          const linkButton = node("button", "Create Telegram link", "secondary");
+          linkButton.type = "button";
+          linkButton.addEventListener("click", async () => {
+            linkButton.disabled = true;
+            try {
+              const result = await api(base + `/customers/${encodeURIComponent(customer.id)}/telegram-link`, {
+                method: "POST", body: JSON.stringify({}),
+              });
+              try {
+                await navigator.clipboard.writeText(result.startUrl);
+                message("One-time Telegram link copied. Send it to the customer within 24 hours.", "success");
+              } catch {
+                window.prompt("Copy this one-time Telegram link and send it to the customer:", result.startUrl);
+              }
+            } catch (error) { message(error.message, "error"); }
+            finally { linkButton.disabled = false; }
+          });
+          card.append(linkButton);
+        }
         customerPanel.append(card);
       });
       root.append(form,customerPanel);
