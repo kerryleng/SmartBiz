@@ -39,6 +39,13 @@ enum BillingInterval {
   ANNUAL
 }
 
+enum SubscriptionInvoiceStatus {
+  PENDING
+  PAID
+  VOID
+  EXPIRED
+}
+
 enum ProductStatus {
   DRAFT
   ACTIVE
@@ -179,6 +186,7 @@ model Business {
   createdBy   User @relation("BusinessCreator", fields: [createdByUserId], references: [id], onDelete: Restrict)
   members     BusinessMember[]
   subscription Subscription?
+  subscriptionInvoices SubscriptionInvoice[]
   categories  Category[]
   products    Product[]
   customers   Customer[]
@@ -231,6 +239,7 @@ model Plan {
   updatedAt   DateTime @updatedAt
 
   subscriptions Subscription[]
+  invoices SubscriptionInvoice[]
 }
 
 model Subscription {
@@ -252,8 +261,38 @@ model Subscription {
 
   business Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
   plan     Plan     @relation(fields: [planId], references: [id], onDelete: Restrict)
+  invoices SubscriptionInvoice[]
 
+  @@unique([businessId, id])
   @@index([status, currentPeriodEnd])
+}
+
+model SubscriptionInvoice {
+  id               String                    @id @default(cuid())
+  businessId       String
+  subscriptionId   String
+  planId           String
+  invoiceNumber    String                    @unique
+  amount           Decimal                   @db.Decimal(10, 2)
+  currency         String                    @default("USD")
+  billingInterval  BillingInterval
+  status           SubscriptionInvoiceStatus @default(PENDING)
+  earlyAdopter     Boolean                   @default(false)
+  paymentReference String?
+  expiresAt        DateTime
+  paidAt           DateTime?
+  verifiedAt       DateTime?
+  verifiedBy       String?
+  createdAt        DateTime                  @default(now())
+  updatedAt        DateTime                  @updatedAt
+
+  business     Business     @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  subscription Subscription @relation(fields: [businessId, subscriptionId], references: [businessId, id], onDelete: Cascade)
+  plan         Plan         @relation(fields: [planId], references: [id], onDelete: Restrict)
+
+  @@unique([businessId, id])
+  @@index([businessId, status, createdAt])
+  @@index([status, expiresAt])
 }
 
 model Category {

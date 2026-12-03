@@ -27,6 +27,7 @@ test("serves Telegram Mini App shell with security and cache headers", async () 
   assert.ok(response.body.includes('data-view="payments">Payments'));
   assert.ok(response.body.includes('data-view="crm">CRM'));
   assert.ok(response.body.includes('data-view="retention">Retention'));
+  assert.ok(response.body.includes('data-view="billing">Billing'));
   assert.ok(response.body.includes('data-view="analytics">Analytics'));
   assert.ok(response.body.includes('data-view="marketing">Marketing'));
   assert.ok(response.body.includes('data-view="loyalty">Loyalty'));
@@ -54,6 +55,10 @@ test("serves Mini App client which sends Telegram initData in authorization head
   assert.ok(response.body.includes("At risk · no purchase in 30+ days"));
   assert.ok(response.body.includes("Recent purchase history"));
   assert.ok(response.body.includes("/analytics/overview"));
+  assert.ok(response.body.includes("/subscription/billing"));
+  assert.ok(response.body.includes("Create payment request"));
+  assert.ok(response.body.includes("First-100 offer"));
+  assert.ok(response.body.includes("Paid access activates only after verification."));
   assert.ok(response.body.includes("Revenue & retention analytics"));
   assert.ok(response.body.includes("Repeat purchase rate"));
   assert.ok(response.body.includes("Campaign performance"));

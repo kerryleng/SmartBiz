@@ -23,7 +23,7 @@ function basePrisma(role = "OWNER") {
     }) },
     subscription: { findUnique: async () => ({
       status: "ACTIVE",
-      plan: { id: "plan-free", code: "FREE", name: "Free", entitlements: { tier: "FREE", featureFlags: [], limits: {} } },
+      plan: { id: "plan-test", code: "PRO_PLUS", name: "Pro+", entitlements: { tier: "PRO_PLUS", featureFlags: ["crm", "marketing_campaigns", "loyalty", "analytics", "retention_automation"], limits: { products: 100, customers: 100, campaignsPerMonth: 100 } } },
     }) },
   };
 }
@@ -166,8 +166,8 @@ test("tenant subscription endpoint returns server-side plan entitlements", async
   });
   assert.equal(response.statusCode, 200);
   assert.equal(response.json().status, "ACTIVE");
-  assert.equal(response.json().plan.code, "FREE");
-  assert.deepEqual(response.json().plan.entitlements.limits, {});
+  assert.equal(response.json().plan.code, "PRO_PLUS");
+  assert.deepEqual(response.json().plan.entitlements.limits, { products: 100, customers: 100, campaignsPerMonth: 100 });
   await app.close();
 });
 

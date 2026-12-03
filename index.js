@@ -111,6 +111,8 @@ const app = createApiServer({
     ? (chatId, text, extra) => bot.telegram.sendMessage(chatId, text, extra)
     : null,
   runRetentionAutomation: retentionRunner.runAutomationById,
+  billingAdminToken: process.env.SMARTBIZ_BILLING_ADMIN_TOKEN || null,
+  billingPaymentInstructions: process.env.SMARTBIZ_PAYMENT_INSTRUCTIONS || null,
 });
 
 async function start() {

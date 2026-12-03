@@ -80,7 +80,7 @@ export function createCustomerRetentionRunner({
         include: { business: {
           select: {
             id: true, name: true, currency: true, isActive: true,
-            subscription: { select: { status: true, currentPeriodEnd: true } },
+            subscription: { select: { status: true, currentPeriodEnd: true, plan: { select: { entitlements: true } } } },
           },
         } },
       });
@@ -89,8 +89,10 @@ export function createCustomerRetentionRunner({
       const subscription = automation.business.subscription;
       const periodExpired = subscription?.currentPeriodEnd
         && new Date(subscription.currentPeriodEnd).getTime() <= now.getTime();
+      const retentionEnabled = Array.isArray(subscription?.plan?.entitlements?.featureFlags)
+        && subscription.plan.entitlements.featureFlags.includes("retention_automation");
       if (!automation.business.isActive || !subscription
-        || !["ACTIVE", "TRIALING"].includes(subscription.status) || periodExpired) {
+        || !["ACTIVE", "TRIALING"].includes(subscription.status) || periodExpired || !retentionEnabled) {
         await prisma.customerRetentionAutomation.updateMany({
           where: { id: automationId, businessId },
           data: { lastRunStatus: "FAILED" },

@@ -1137,6 +1137,114 @@
         movementPanel.append(row);
       });
       root.append(adjustment, thresholds, stockPanel, movementPanel);
+
+    } else if (state.view === "billing") {
+      const snapshot = await api(base + "/subscription/billing");
+      const panel = node("section", undefined, "panel");
+      panel.append(node("h2", "SmartBiz plans & billing"));
+      const current = snapshot.subscription;
+      panel.append(node("p", current
+        ? "Current plan: " + current.planName + " · " + current.status + (current.currentPeriodEnd ? " · ends " + new Date(current.currentPeriodEnd).toLocaleDateString() : "")
+        : "No subscription record found."));
+      if (current && current.earlyAdopter) panel.append(node("p", "Early-adopter protection: USD 5 per month while this subscription remains continuously active."));
+      const plansPanel = node("section", undefined, "panel");
+      plansPanel.append(node("h2", "Choose a plan"));
+      const planSelect = node("select"); planSelect.id = "billing-plan";
+      [["PRO","Pro"],["PRO_PLUS","Pro+"]].forEach(([code,label]) => {
+        const option = node("option", label); option.value = code; planSelect.append(option);
+      });
+      if (current && current.planCode === "PRO_PLUS") planSelect.value = "PRO_PLUS";
+      const intervalSelect = node("select"); intervalSelect.id = "billing-interval";
+      [["MONTHLY","Monthly"],["ANNUAL","Annual"]].forEach(([value,label]) => {
+        const option = node("option", label); option.value = value; intervalSelect.append(option);
+      });
+      const priceText = () => {
+        const selected = snapshot.plans.find((plan) => plan.code === planSelect.value);
+        if (!selected) return "";
+        const value = Number(intervalSelect.value === "MONTHLY" ? selected.monthlyPrice : selected.annualPrice);
+        const early = snapshot.earlyAdopterOffer.available && planSelect.value === "PRO" && intervalSelect.value === "MONTHLY";
+        return early ? "Early-adopter price: USD 5.00/month for the first 100 eligible paying merchants."
+          : "Price: USD " + value.toFixed(2) + " per " + intervalSelect.value.toLowerCase() + " period.";
+      };
+      const price = node("p", priceText());
+      const updatePrice = () => { price.textContent = priceText(); };
+      planSelect.addEventListener("change", updatePrice);
+      intervalSelect.addEventListener("change", updatePrice);
+      const createInvoice = node("button", "Create payment request", "primary");
+      createInvoice.type = "button";
+      createInvoice.addEventListener("click", async () => {
+        createInvoice.disabled = true;
+        try {
+          const invoice = await api(base + "/subscription/invoices", {
+            method: "POST",
+            body: JSON.stringify({ planCode: planSelect.value, billingInterval: intervalSelect.value }),
+          });
+          message("Payment request " + invoice.invoiceNumber + " created for USD " + Number(invoice.amount).toFixed(2) + ". Paid access activates only after verification.", "success");
+          await renderView();
+        } catch (error) { message(error.message, "error"); }
+        finally { createInvoice.disabled = false; }
+      });
+      plansPanel.append(node("label", "Plan"),planSelect,node("label", "Billing period"),intervalSelect,price,createInvoice);
+      if (snapshot.earlyAdopterOffer.available) plansPanel.append(node("p", "First-100 offer: " + snapshot.earlyAdopterOffer.remaining + " places currently available."));
+      if (snapshot.paymentInstructions) plansPanel.append(node("p", snapshot.paymentInstructions));
+      else plansPanel.append(node("p", "Payment instructions are not configured. Contact SmartBiz support before transferring funds."));
+      plansPanel.append(node("p", "This is an assisted/manual payment flow, not an automatic payment gateway. SmartBiz staff must verify the transfer before paid access is activated."));
+      panel.append(plansPanel);
+
+      const invoicesPanel = node("section", undefined, "panel");
+      invoicesPanel.append(node("h2", "Payment requests"));
+      if (!snapshot.invoices.length) invoicesPanel.append(node("p", "No subscription invoices yet."));
+      snapshot.invoices.forEach((invoice) => {
+        const card = node("article", undefined, "item");
+        card.append(node("strong", invoice.invoiceNumber + " · USD " + Number(invoice.amount).toFixed(2)));
+        card.append(node("small", (invoice.plan?.name || invoice.planId) + " · " + invoice.billingInterval + " · " + invoice.status + " · expires " + new Date(invoice.expiresAt).toLocaleString()));
+        if (invoice.earlyAdopter) card.append(node("small", "Early-adopter pricing reserved for this invoice."));
+        if (invoice.status === "PENDING") {
+          const referenceLabel = node("label", "Bank / KHQR transaction reference");
+          const reference = node("input"); reference.value = invoice.paymentReference || ""; reference.maxLength = 160;
+          reference.placeholder = "Enter this after you transfer";
+          const save = node("button", invoice.paymentReference ? "Update payment reference" : "Submit payment reference", "secondary");
+          save.type = "button";
+          save.addEventListener("click", async () => {
+            save.disabled = true;
+            try {
+              await api(base + "/subscription/invoices/" + encodeURIComponent(invoice.id) + "/payment-reference", {
+                method: "PUT", body: JSON.stringify({ paymentReference: reference.value.trim() }),
+              });
+              message("Reference submitted. Paid access is still locked until SmartBiz verifies the transfer.", "success");
+              await renderView();
+            } catch (error) { message(error.message, "error"); }
+            finally { save.disabled = false; }
+          });
+          card.append(referenceLabel,reference,save);
+        } else if (invoice.status === "PAID") {
+          card.append(node("small", "Verified " + (invoice.verifiedAt ? new Date(invoice.verifiedAt).toLocaleString() : "")));
+        }
+        invoicesPanel.append(card);
+      });
+      panel.append(invoicesPanel);
+      if (current && ["ACTIVE","TRIALING"].includes(current.status) && current.currentPeriodEnd) {
+        const actions = node("section", undefined, "panel");
+        if (current.cancelAtPeriodEnd) {
+          actions.append(node("p", "Cancellation is scheduled for the end of the current paid period."));
+          const resume = node("button", "Resume subscription", "secondary");
+          resume.addEventListener("click", async () => {
+            try { await api(base + "/subscription/resume", { method: "POST", body: "{}" }); await renderView(); message("Subscription renewal resumed.", "success"); }
+            catch (error) { message(error.message, "error"); }
+          });
+          actions.append(resume);
+        } else {
+          const cancel = node("button", "Cancel at period end", "secondary");
+          cancel.addEventListener("click", async () => {
+            if (!window.confirm("Cancel renewal at the end of the current paid period? Access remains active until then.")) return;
+            try { await api(base + "/subscription/cancel", { method: "POST", body: "{}" }); await renderView(); message("Cancellation scheduled.", "success"); }
+            catch (error) { message(error.message, "error"); }
+          });
+          actions.append(cancel);
+        }
+        panel.append(actions);
+      }
+      root.append(panel);
     } else if (state.view === "profile") {
       const profile = await api(base + "/profile");
       const panel = node("form", undefined, "panel");
