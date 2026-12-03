@@ -1,0 +1,97 @@
+(() => {
+  const $ = (id) => document.getElementById(id);
+  let adminKey = "";
+  const statusLabels = ["NEW","CONTACTED","DEMO_SCHEDULED","PILOT_ACTIVE","CONVERTED","LOST"];
+  async function api(path, options = {}) {
+    const response = await fetch(path, {
+      ...options,
+      headers: {
+        ...(options.body ? { "Content-Type": "application/json" } : {}),
+        "x-smartbiz-pilot-admin-key": adminKey,
+        ...(options.headers || {}),
+      },
+    });
+    const data = response.status === 204 ? null : await response.json();
+    if (!response.ok) throw new Error(data?.error || "Request failed (" + response.status + ").");
+    return data;
+  }
+  function element(tag, text, className) {
+    const el = document.createElement(tag);
+    if (text !== undefined && text !== null) el.textContent = String(text);
+    if (className) el.className = className;
+    return el;
+  }
+  function metric(value,label) {
+    const card=element("div",undefined,"metric");
+    card.append(element("b",value),element("span",label));
+    return card;
+  }
+  function renderMetrics(data) {
+    const m=data.metrics, root=$("metrics"); root.replaceChildren();
+    root.append(
+      metric(m.total,"Total inquiries"),metric(m.new,"New"),metric(m.contacted,"Contacted"),
+      metric(m.demos,"Demos scheduled"),metric(m.pilotActive,"Active pilots"),
+      metric(m.converted,"Converted · "+m.conversionRate.toFixed(1)+"%")
+    );
+  }
+  function renderLeads(data) {
+    const root=$("leads"); root.replaceChildren();
+    const filter=$("filter").value;
+    const leads=filter==="ALL"?data.leads:data.leads.filter(x=>x.status===filter);
+    if(!leads.length){root.append(element("section","No pilot leads in this stage yet.","panel"));return;}
+    leads.forEach((lead)=>{
+      const card=element("article",undefined,"lead");
+      card.append(element("h3",lead.businessName));
+      card.append(element("p",lead.leadName+" · "+lead.businessType.replaceAll("_"," ")));
+      card.append(element("p","Phone: "+lead.phone+(lead.telegramUsername?" · Telegram: "+lead.telegramUsername:"")));
+      card.append(element("p",(lead.email||"No email")+(lead.province?" · "+lead.province:"")));
+      card.append(element("p","Interest: "+lead.preferredPlan+" · Source: "+lead.source));
+      if(lead.message)card.append(element("p","Needs: "+lead.message));
+      card.append(element("p","Submitted: "+new Date(lead.createdAt).toLocaleString()));
+      const controls=element("div",undefined,"lead-grid");
+      const statusLabel=element("label","Pipeline stage"); statusLabel.htmlFor="status-"+lead.id;
+      const select=element("select");select.id="status-"+lead.id;
+      statusLabels.forEach(s=>{const o=element("option",s);o.value=s;o.selected=s===lead.status;select.append(o);});
+      const planLabel=element("label","Plan interest");planLabel.htmlFor="plan-"+lead.id;
+      const plan=element("select");plan.id="plan-"+lead.id;
+      ["UNSURE","FREE","PRO","PRO_PLUS"].forEach(p=>{const o=element("option",p);o.value=p;o.selected=p===lead.preferredPlan;plan.append(o);});
+      const noteLabel=element("label","Internal notes");noteLabel.htmlFor="notes-"+lead.id;
+      const notes=element("textarea");notes.id="notes-"+lead.id;notes.maxLength=1500;notes.placeholder="Last contact, objections, next action…";notes.value=lead.adminNotes||"";
+      const businessLabel=element("label","SmartBiz business ID (required to mark converted)");businessLabel.htmlFor="business-"+lead.id;
+      const business=element("input");business.id="business-"+lead.id;business.value=lead.merchantBusinessId||"";business.placeholder="Created after merchant onboarding";
+      const save=element("button","Save lead");
+      save.addEventListener("click",async()=>{
+        save.disabled=true;
+        try{
+          const payload={status:select.value,preferredPlan:plan.value,adminNotes:notes.value.trim()||null};
+          if(select.value==="CONVERTED"||business.value.trim())payload.merchantBusinessId=business.value.trim()||null;
+          await api("/api/v1/platform/pilot/leads/"+encodeURIComponent(lead.id),{method:"PATCH",body:JSON.stringify(payload)});
+          $("status").textContent="Lead updated.";
+          await refresh();
+        }catch(error){$("status").textContent=error.message;}
+        finally{save.disabled=false;}
+      });
+      controls.append(statusLabel,select,planLabel,plan,noteLabel,notes,businessLabel,business,save);
+      card.append(controls);
+      root.append(card);
+    });
+  }
+  async function refresh(){
+    $("status").textContent="Loading pilot pipeline…";
+    try{
+      const data=await api("/api/v1/platform/pilot/dashboard");
+      renderMetrics(data);renderLeads(data);$("status").textContent=data.metrics.total+" inquiries · refreshed "+new Date().toLocaleTimeString();
+    }catch(error){$("status").textContent=error.message;}
+  }
+  $("auth-form").addEventListener("submit",async(event)=>{
+    event.preventDefault();adminKey=$("admin-key").value;
+    try{
+      const data=await api("/api/v1/platform/pilot/dashboard");
+      $("login").hidden=true;$("workspace").hidden=false;
+      renderMetrics(data);renderLeads(data);$("status").textContent="Pilot Desk unlocked.";
+    }catch(error){adminKey="";$("login-message").textContent=error.message;}
+  });
+  $("refresh").addEventListener("click",refresh);
+  $("filter").addEventListener("change",refresh);
+  $("logout").addEventListener("click",()=>{adminKey="";$("admin-key").value="";$("workspace").hidden=true;$("login").hidden=false;$("login-message").textContent="Desk locked.";});
+})();

@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light"><title>SmartBiz Pilot Desk</title>
+<style>
+:root{font-family:Inter,system-ui,-apple-system,"Segoe UI",sans-serif;color:#162631;background:#f3f6f8}*{box-sizing:border-box}body{margin:0}main{max-width:1180px;margin:auto;padding:28px 18px 60px}
+header{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:20px}
+h1{font-size:28px;margin:5px 0}.muted{color:#687985;font-size:13px;line-height:1.5}
+.panel,.metric{background:#fff;border:1px solid #e1e8ed;border-radius:14px;padding:18px}
+.auth{display:flex;gap:8px;max-width:560px}.auth input{flex:1}
+input,select,textarea{padding:10px;border:1px solid #ccd7de;border-radius:9px;font:inherit;min-width:0}
+button{padding:10px 13px;border:0;background:#1d6770;color:white;border-radius:9px;font-weight:750;cursor:pointer}
+button.secondary{background:#e9eff2;color:#20323e}
+.metrics{display:grid;grid-template-columns:repeat(6,1fr);gap:10px;margin:16px 0}
+.metric b{display:block;font-size:25px}.metric span{font-size:12px;color:#687985}
+.leads{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-top:14px}
+.lead{background:#fff;border:1px solid #e1e8ed;border-radius:14px;padding:16px;min-width:0}
+.lead h3{font-size:16px;margin:0 0 4px}.lead p{font-size:13px;color:#61717c;margin:5px 0;overflow-wrap:anywhere}
+.lead-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:12px}.lead label{display:block;font-size:11px;font-weight:800;margin-bottom:5px}
+.lead input,.lead select,.lead textarea{width:100%;font-size:13px}.lead textarea{min-height:65px;grid-column:1/-1}
+.lead button{grid-column:1/-1}
+.toolbar{display:flex;gap:10px;align-items:center;flex-wrap:wrap}.toolbar select{min-width:150px}
+#status{min-height:20px;color:#526772;font-size:13px}
+@media(max-width:800px){.metrics{grid-template-columns:repeat(3,1fr)}.leads{grid-template-columns:1fr}}
+</style>
+<script src="/pilot-admin.js" defer></script></head>
+<body><main>
+<header><div><div class="muted">SMARTBIZ · INTERNAL OPERATIONS</div><h1>Merchant Pilot Desk</h1><div class="muted">Manage inquiries, demos, pilots and paid conversions.</div></div><a href="/pilot" target="_blank" rel="noopener">Open pilot page ↗</a></header>
+<section class="panel" id="login">
+<strong>Admin access</strong><p class="muted">Enter the private pilot admin key configured by the SmartBiz operator. It is held only in this page's memory.</p>
+<form id="auth-form" class="auth"><input id="admin-key" type="password" autocomplete="off" placeholder="Pilot admin key" required><button type="submit">Unlock Pilot Desk</button></form><div id="login-message" class="muted"></div>
+</section>
+<div id="workspace" hidden>
+<div class="toolbar"><select id="filter"><option value="ALL">All stages</option><option>NEW</option><option>CONTACTED</option><option>DEMO_SCHEDULED</option><option>PILOT_ACTIVE</option><option>CONVERTED</option><option>LOST</option></select><button id="refresh" class="secondary">Refresh</button><button id="logout" class="secondary">Lock desk</button></div>
+<div class="metrics" id="metrics"></div>
+<p id="status" role="status"></p>
+<div class="leads" id="leads"></div>
+</div>
+</main></body></html>

@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light"><title>SmartBiz — Merchant Pilot</title>
+<style>
+:root{font-family:Inter,system-ui,-apple-system,"Segoe UI",sans-serif;color:#14212b;background:#f4f7fa}
+*{box-sizing:border-box}body{margin:0}main{width:min(100% - 32px,940px);margin:0 auto;padding:42px 0 64px}
+.hero{background:#122a3a;color:#fff;padding:36px;border-radius:22px}
+.eyebrow{font-size:12px;font-weight:800;letter-spacing:.14em;color:#9fdbd1;text-transform:uppercase}
+h1{font-size:clamp(32px,5vw,48px);line-height:1.08;margin:12px 0}
+.hero p{max-width:670px;color:#d1e0e9;line-height:1.6}
+.tag{display:inline-block;border:1px solid #6c8a9a;border-radius:999px;padding:7px 11px;font-size:12px;margin:12px 5px 0 0}
+.grid{display:grid;grid-template-columns:1.15fr .85fr;gap:18px;margin-top:18px}
+.panel{background:#fff;padding:24px;border-radius:18px;border:1px solid #e3e9ee}
+h2{margin:0 0 12px;font-size:21px}.muted{color:#667886;line-height:1.5;font-size:14px}
+label{display:block;font-weight:700;font-size:13px;margin:14px 0 6px}
+input,select,textarea{width:100%;padding:12px;border:1px solid #ced8e0;border-radius:10px;font:inherit;color:#14212b;background:white}
+textarea{min-height:88px;resize:vertical}
+button{width:100%;border:0;border-radius:11px;padding:14px;margin-top:18px;background:#176c75;color:white;font-weight:800;font-size:15px;cursor:pointer}
+button:disabled{opacity:.6;cursor:wait}
+.plans{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-top:16px}
+.plan{padding:14px;border:1px solid #e1e8ec;border-radius:12px}.plan strong{display:block;font-size:14px}.price{font-size:22px;font-weight:850;margin:7px 0}.plan small{color:#667886;line-height:1.4}
+.consent{display:flex;align-items:flex-start;gap:10px;font-size:13px;color:#526672;margin-top:16px}.consent input{width:18px;margin-top:1px}
+#result{min-height:24px;margin-top:12px;font-size:14px}.error{color:#b42318}.success{color:#16744c}
+footer{font-size:12px;color:#71808a;margin-top:20px;line-height:1.6}
+.hp{position:absolute;left:-10000px;width:1px;height:1px;overflow:hidden}
+@media(max-width:760px){.grid{grid-template-columns:1fr}.hero{padding:26px}.plans{grid-template-columns:1fr}}
+</style>
+<script src="/pilot.js" defer></script>
+</head>
+<body><main>
+<section class="hero">
+<div class="eyebrow">Cambodia merchant pilot</div>
+<h1>Run your business with more control.</h1>
+<p>SmartBiz brings daily operations, customer relationships, marketing, loyalty and business insights into one simple platform. We are inviting a small group of Cambodian businesses to test the product and shape what comes next.</p>
+<span class="tag">Built for Cambodian businesses</span><span class="tag">Telegram-first workflow</span><span class="tag">Free plan available</span>
+</section>
+<div class="grid">
+<section class="panel">
+<h2>Request a SmartBiz pilot</h2>
+<p class="muted">Tell us a little about your business. A member of the SmartBiz team will contact you to understand your workflow and arrange an introduction.</p>
+<form id="pilot-form">
+<label for="leadName">Your name</label><input id="leadName" name="leadName" required minlength="2" maxlength="120" autocomplete="name">
+<label for="businessName">Business name</label><input id="businessName" name="businessName" required maxlength="160">
+<label for="businessType">Business type</label><select id="businessType" name="businessType" required>
+<option value="RESTAURANT">Restaurant / café</option><option value="ONLINE_SELLER">Online shop / seller</option><option value="CLINIC">Clinic / service business</option><option value="OTHER">Other business</option></select>
+<label for="phone">Phone number</label><input id="phone" name="phone" type="tel" required minlength="7" maxlength="24" placeholder="+855 or 0xx">
+<label for="telegramUsername">Telegram username (optional)</label><input id="telegramUsername" name="telegramUsername" maxlength="33" placeholder="@username">
+<label for="email">Email (optional)</label><input id="email" name="email" type="email" maxlength="254">
+<label for="province">Province / city</label><input id="province" name="province" maxlength="100" placeholder="e.g. Phnom Penh">
+<label for="preferredPlan">Which plan are you interested in?</label><select id="preferredPlan" name="preferredPlan"><option value="UNSURE">Not sure yet</option><option value="FREE">Free</option><option value="PRO">Pro</option><option value="PRO_PLUS">Pro+</option></select>
+<label for="source">How did you hear about SmartBiz?</label><select id="source" name="source"><option value="FACEBOOK">Facebook</option><option value="TELEGRAM">Telegram</option><option value="REFERRAL">Friend / referral</option><option value="EVENT">Event</option><option value="OTHER">Other</option></select>
+<label for="message">What would you most like to improve? (optional)</label><textarea id="message" name="message" maxlength="800" placeholder="For example: customer follow-up, order tracking, sales reporting…"></textarea>
+<div class="hp" aria-hidden="true"><label for="website">Leave blank</label><input id="website" name="website" tabindex="-1" autocomplete="off"></div>
+<label class="consent"><input type="checkbox" name="contactConsent" required><span>I agree that SmartBiz may contact me about this pilot request using the contact details I provided.</span></label>
+<button id="submit" type="submit">Request pilot introduction</button>
+<div id="result" role="status" aria-live="polite"></div>
+</form>
+</section>
+<aside>
+<section class="panel">
+<h2>Simple, transparent pricing</h2><p class="muted">Start free. Upgrade when your business needs more customer growth tools and automation.</p>
+<div class="plans">
+<div class="plan"><strong>Free</strong><div class="price">$0</div><small>Core business operations.</small></div>
+<div class="plan"><strong>Pro</strong><div class="price">$9</div><small>Monthly · CRM, marketing, loyalty and analytics.</small></div>
+<div class="plan"><strong>Pro+</strong><div class="price">$29</div><small>Monthly · Pro plus advanced analytics and automated retention.</small></div>
+</div>
+<p class="muted">Annual options: Pro $90/year and Pro+ $290/year. The first 100 eligible paying merchants can request Pro monthly at $5/month under the early-adopter terms.</p>
+</section>
+<section class="panel" style="margin-top:18px">
+<h2>What happens next?</h2>
+<p class="muted">1. We review your request.<br>2. We contact you to understand your business.<br>3. We help you set up a pilot workspace.<br>4. We review usage and feedback with you.</p>
+<p class="muted">Submitting a request does not create a paid subscription or commit you to a purchase.</p>
+</section>
+</aside>
+</div>
+<footer>SmartBiz · Cambodia. We use the information you submit only to respond to this pilot request and manage the pilot relationship. You can ask us to correct or remove your request.</footer>
+</main></body></html>
