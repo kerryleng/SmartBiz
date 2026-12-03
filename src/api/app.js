@@ -265,16 +265,17 @@ export function createApiServer({ prisma, botToken, getTelegramStatus = () => "s
       const orderNumber = `SB-${Date.now().toString(36).toUpperCase()}-${randomUUID().slice(0, 5).toUpperCase()}`;
       return tx.order.create({
         data: {
-          business: { connect: { id: context.businessId } },
-          ...(body.customerId ? {
-            customer: { connect: { businessId_id: { businessId: context.businessId, id: body.customerId } } },
-          } : {}),
+          // Tenant ownership and all referenced records were checked above.
+          // Persist the composite FK scalar values; PostgreSQL enforces that
+          // customer/product/order relationships remain within this business.
+          businessId: context.businessId,
+          customerId: body.customerId ?? null,
           customerNote: body.customerNote,
           orderNumber, subtotal: subtotal.toFixed(2), discount: "0.00", total: subtotal.toFixed(2),
           items: {
             create: items.map(({ productId, productName, quantity, unitPrice, lineTotal }) => ({
-              business: { connect: { id: context.businessId } },
-              product: { connect: { businessId_id: { businessId: context.businessId, id: productId } } },
+              businessId: context.businessId,
+              productId,
               productName, quantity, unitPrice, lineTotal,
             })),
           },
