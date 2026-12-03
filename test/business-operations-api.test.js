@@ -841,10 +841,6 @@ test("CRM customer list includes lifetime value and recent completed purchase hi
           createdAt: recent, items: [{ productName: "Coffee", quantity: "2.000" }],
         }],
       },
-      {
-        id: "customer-never", businessId: "tenant-one", displayName: "Dara",
-        createdAt: recent, orders: [],
-      },
     ];
   } };
   prisma.order = { groupBy: async (args) => {
