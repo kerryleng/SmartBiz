@@ -228,6 +228,21 @@ export function createApiServer({
     /^[a-z0-9-]{1,64}$/i.test(imageStorageConfig.cloudName || "")
     && Boolean(imageStorageConfig.apiKey && imageStorageConfig.apiSecret);
   const app = Fastify({ logger: { level: "error" }, bodyLimit: IMAGE_UPLOAD_MAX_BYTES });
+  async function queueSmartEvent({ businessId, eventKey, eventType, title, body, metadata = null }, request = null) {
+    try {
+      await prisma.notificationOutbox.upsert({
+        where: { businessId_eventKey: { businessId, eventKey } },
+        create: {
+          businessId, eventKey, eventType,
+          payload: { title, body, ...(metadata ? { metadata } : {}) },
+        },
+        update: {},
+      });
+    } catch (error) {
+      request?.log?.warn({ err: error, businessId, eventType }, "Could not queue SmartBiz alert");
+    }
+  }
+
   for (const contentType of IMAGE_CONTENT_TYPES) {
     app.addContentTypeParser(contentType, { parseAs: "buffer", bodyLimit: IMAGE_UPLOAD_MAX_BYTES },
       (_request, body, done) => done(null, body));
