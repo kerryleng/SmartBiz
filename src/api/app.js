@@ -2666,6 +2666,12 @@ export function createApiServer({
           for (const item of orderItems) {
             if (!item.productId || !item.product?.trackInventory) continue;
             const quantity = Number(item.quantity);
+            const beforeStock = await tx.inventoryItem.findUnique({
+              where: { businessId_productId: { businessId: context.businessId, productId: item.productId } },
+              select: { quantity: true, lowStockAt: true },
+            });
+            const wasLowStock = Boolean(beforeStock && beforeStock.lowStockAt !== null
+              && Number(beforeStock.quantity) <= Number(beforeStock.lowStockAt));
             const stockChange = await tx.inventoryItem.updateMany({
               where: {
                 businessId: context.businessId,
@@ -2689,6 +2695,20 @@ export function createApiServer({
                 reason: `Order ${orderId} completed`,
                 referenceId: orderId,
               },
+            });
+            const stockAfter = await tx.inventoryItem.findUnique({
+              where: { businessId_productId: { businessId: context.businessId, productId: item.productId } },
+              select: { quantity: true, lowStockAt: true, updatedAt: true },
+            });
+            const becameLowStock = stockAfter?.lowStockAt !== null && stockAfter?.lowStockAt !== undefined
+              && Number(stockAfter.quantity) <= Number(stockAfter.lowStockAt) && !wasLowStock;
+            if (becameLowStock) await createSmartEventOutbox(tx, {
+              businessId: context.businessId,
+              eventKey: "inventory:" + item.productId + ":low:" + stockAfter.updatedAt.toISOString(),
+              eventType: "INVENTORY_LOW",
+              title: "Low stock alert",
+              body: item.productName + " has " + Number(stockAfter.quantity).toFixed(3) + " remaining after order completion.",
+              metadata: { productId: item.productId, orderId },
             });
           }
         }
