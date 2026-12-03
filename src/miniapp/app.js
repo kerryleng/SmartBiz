@@ -59,7 +59,6 @@
     });
     const homeButton = document.querySelector('#primary-nav [data-group="home"]');
     const salesButton = document.querySelector('#primary-nav [data-group="sales"]');
-    const catalogButton = document.querySelector('#primary-nav [data-group="catalog"]');
     if (homeButton) homeButton.textContent = serviceBusiness ? "Calendar" : "Home";
     if (salesButton) salesButton.textContent = serviceBusiness ? "Appointments" : "Sales";
     if (catalogButton) catalogButton.textContent = serviceBusiness ? "Services" : catalogLabels().primary;
