@@ -817,6 +817,12 @@ export function createApiServer({
         return true;
       }), request.body);
       if (!body) return sendError(reply, 400, "invalid_request");
+      if (body.enabled && (typeof sendTelegramMessage !== "function" || getTelegramStatus() !== "running")) {
+        return sendError(reply, 503, "telegram_delivery_unavailable");
+      }
+      if (body.enabled && !publicTrackingOrigin) {
+        return sendError(reply, 503, "campaign_tracking_not_configured");
+      }
       const actor = await prisma.user.findUnique({
         where: { telegramId: BigInt(identity.telegramId) }, select: { id: true },
       });
