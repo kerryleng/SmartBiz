@@ -5,6 +5,7 @@ import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "./src/generated/prisma/client.js";
 import { createApiServer } from "./src/api/app.js";
 import { createCustomerRetentionRunner } from "./src/services/customer-retention.js";
+import { createSmartNotificationRunner } from "./src/services/smart-notifications.js";
 import { configureTelegramMenuButton, registerTelegramHandlers } from "./src/bot/telegram-bot.js";
 
 const BOT_TOKEN = process.env.BOT_TOKEN;
@@ -194,6 +195,15 @@ if (bot) {
   });
 }
 
+const smartNotificationRunner = createSmartNotificationRunner({
+  prisma,
+  sendTelegramMessage: bot
+    ? (chatId, text, extra) => bot.telegram.sendMessage(chatId, text, extra)
+    : null,
+  logger: console,
+});
+let smartNotificationTimer = null;
+
 const retentionRunner = createCustomerRetentionRunner({
   prisma,
   sendTelegramMessage: bot
@@ -244,6 +254,18 @@ function startRetentionScheduler() {
   retentionTimer.unref?.();
 }
 
+function startSmartNotificationScheduler() {
+  if (smartNotificationTimer) return;
+  const tick = () => {
+    void smartNotificationRunner.runBatch({ limit: 30 }).catch((error) => {
+      console.error("[SMARTBIZ] Smart notification scheduler error:", error);
+    });
+  };
+  tick();
+  smartNotificationTimer = setInterval(tick, 5_000);
+  smartNotificationTimer.unref?.();
+}
+
 const app = createApiServer({
   prisma,
   botToken: BOT_TOKEN,
@@ -263,6 +285,7 @@ async function start() {
   try {
     await app.listen({ port: PORT, host: "0.0.0.0" });
     console.log(`[SMARTBIZ] API server listening on ${PORT}`);
+    startSmartNotificationScheduler();
 
     if (bot) {
       try {
@@ -295,6 +318,8 @@ async function shutdown(signal) {
   botStarted = false;
   if (retentionTimer) clearInterval(retentionTimer);
   retentionTimer = null;
+  if (smartNotificationTimer) clearInterval(smartNotificationTimer);
+  smartNotificationTimer = null;
   if (telegramRetryTimer) clearTimeout(telegramRetryTimer);
   telegramRetryTimer = null;
   bot?.stop(signal);
