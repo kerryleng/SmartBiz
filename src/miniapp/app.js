@@ -176,7 +176,9 @@
           metricCard(percent(data.campaigns.deliveryRate), "Delivery rate"),
         );
         campaignPanel.append(campaignStats);
-        const attributionNotice = node("p", data.campaigns.revenueAttributionNote);
+        const attributionNotice = node("p", data.campaigns.revenueAttributionAvailable
+          ? "Campaign revenue attribution is available."
+          : data.campaigns.revenueAttributionNote);
         attributionNotice.className = "analytics-note";
         campaignPanel.append(attributionNotice);
         content.append(campaignPanel);
