@@ -298,6 +298,13 @@
         if (payment.providerReference) card.append(node("small", `Reference: ${payment.providerReference}`, "order-history"));
         if (payment.createdAt) card.append(node("small", `Recorded: ${new Date(payment.createdAt).toLocaleString()}`, "order-history"));
         if (payment.verifiedAt) card.append(node("small", `Verified: ${new Date(payment.verifiedAt).toLocaleString()}`, "order-history"));
+        const latest = payment.statusHistory?.[0];
+        if (latest?.createdAt) {
+          const actor = latest.changedBy
+            ? [latest.changedBy.firstName, latest.changedBy.lastName].filter(Boolean).join(" ") || latest.changedBy.username
+            : "";
+          card.append(node("small", `Last status update: ${new Date(latest.createdAt).toLocaleString()}${actor ? ` · ${actor}` : ""}`, "order-history"));
+        }
         const nextStatuses = (transitions[payment.status] || []).filter((status) => status !== "REFUNDED" || canRefundPayments);
         if (canManagePayments && nextStatuses.length) {
           const controls = node("div", undefined, "order-status-controls");
