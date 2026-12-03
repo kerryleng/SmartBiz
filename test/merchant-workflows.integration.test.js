@@ -233,10 +233,21 @@ test("merchant onboarding and tenant workflows persist safely in PostgreSQL", as
       headers: ownerHeaders, payload: { productId: product.id, quantityChange: 10, type: "PURCHASE" },
     });
     assert.equal(adjustment.statusCode, 200, adjustment.body);
-    assert.equal(Number(adjustment.json().quantity), 10);
+    assert.equal(Number(adjustment.json().quantity), 18);
+    const alertThreshold = await app.inject({
+      method: "PATCH",
+      url: `/api/v1/businesses/${businessA.businessId}/inventory/${product.id}/threshold`,
+      headers: ownerHeaders,
+      payload: { lowStockAt: 18 },
+    });
+    assert.equal(alertThreshold.statusCode, 200);
+    const lowStockList = await app.inject({
+      method: "GET", url: `/api/v1/businesses/${businessA.businessId}/inventory`, headers: ownerHeaders,
+    });
+    assert.equal(lowStockList.json()[0].lowStock, true);
     const movements = await prisma.inventoryMovement.findMany({ where: { businessId: businessA.businessId, productId: product.id } });
     assert.equal(movements.length, 3);
-    assert.deepEqual(movements.map((movement) => movement.type).sort(), ["ADJUSTMENT", "OPENING", "SALE"].sort());
+    assert.deepEqual(movements.map((movement) => movement.type).sort(), ["OPENING", "PURCHASE", "SALE"].sort());
     const movementList = await app.inject({
       method: "GET", url: `/api/v1/businesses/${businessA.businessId}/inventory/movements?limit=20`,
       headers: ownerHeaders,
@@ -251,7 +262,7 @@ test("merchant onboarding and tenant workflows persist safely in PostgreSQL", as
     assert.equal(negativeStock.statusCode, 409);
     assert.equal(Number((await prisma.inventoryItem.findUnique({
       where: { businessId_productId: { businessId: businessA.businessId, productId: product.id } },
-    })).quantity), 10);
+    })).quantity), 18);
 
     const staffWrite = await app.inject({
       method: "POST", url: `/api/v1/businesses/${businessA.businessId}/products`,
