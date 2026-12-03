@@ -1,66 +1,129 @@
 
+"use strict";
+
 const { Telegraf } = require("telegraf");
 const http = require("http");
 
-// Configuration
-const BOT_TOKEN = process.env.BOT_TOKEN;
-const PORT = process.env.PORT || 3000;
+// =====================================
+// SMARTBIZ CONFIGURATION
+// =====================================
 
-// Validate environment
+const BOT_TOKEN = process.env.BOT_TOKEN;
+const PORT = Number(process.env.PORT) || 3000;
+
 if (!BOT_TOKEN) {
-  console.error("ERROR: BOT_TOKEN is missing!");
+  console.error(
+    "[SMARTBIZ] FATAL: BOT_TOKEN environment variable is missing."
+  );
   process.exit(1);
 }
 
-// Initialize Telegram bot
+// =====================================
+// TELEGRAM BOT
+// =====================================
+
 const bot = new Telegraf(BOT_TOKEN);
 
-// Telegram commands
-bot.start((ctx) => {
-  return ctx.reply("Welcome to SmartBiz! 🚀");
-});
+let botStarted = false;
+let shuttingDown = false;
 
-bot.help((ctx) => {
-  return ctx.reply(
-    "SmartBiz Assistant\n\n/start - Start bot\n/help - Get help"
+bot.start(async (ctx) => {
+  await ctx.reply(
+    "Welcome to SmartBiz! 🚀\n\n" +
+    "Your SmartBiz assistant is ready.\n\n" +
+    "Type /help to see available commands."
   );
 });
 
-// Health check endpoint for Render
+bot.help(async (ctx) => {
+  await ctx.reply(
+    "SmartBiz Assistant\n\n" +
+    "/start - Start SmartBiz\n" +
+    "/help - Show available commands"
+  );
+});
+
+bot.catch((error) => {
+  console.error("[SMARTBIZ] Telegram error:", error);
+});
+
+// =====================================
+// HTTP SERVER FOR RENDER
+// =====================================
+
 const server = http.createServer((req, res) => {
+  if (req.url === "/health") {
+    res.writeHead(200, {
+      "Content-Type": "application/json"
+    });
+
+    return res.end(JSON.stringify({
+      status: "ok",
+      service: "SmartBiz",
+      telegram: botStarted ? "running" : "starting"
+    }));
+  }
+
   res.writeHead(200, {
-    "Content-Type": "application/json"
+    "Content-Type": "text/plain"
   });
 
-  res.end(JSON.stringify({
-    status: "OK",
-    service: "SmartBiz"
-  }));
+  res.end("SmartBiz is online.");
 });
 
-// Error handling
-bot.catch((err) => {
-  console.error("Bot error:", err);
-});
+// =====================================
+// APPLICATION STARTUP
+// =====================================
 
-// Start application
 async function start() {
   try {
-    server.listen(PORT, "0.0.0.0", () => {
-      console.log(`SmartBiz server running on port ${PORT}`);
+    await new Promise((resolve, reject) => {
+      server.once("error", reject);
+
+      server.listen(PORT, "0.0.0.0", () => {
+        resolve();
+      });
     });
+
+    console.log(`[SMARTBIZ] HTTP server listening on ${PORT}`);
 
     await bot.launch();
 
-    console.log("SmartBiz Telegram bot is running!");
+    botStarted = true;
+
+    console.log("[SMARTBIZ] Telegram bot started successfully.");
+    console.log("[SMARTBIZ] Application startup complete.");
+
   } catch (error) {
-    console.error("Startup failed:", error);
-    process.exit(1);
+    console.error("[SMARTBIZ] STARTUP FAILED:", error);
+
+    server.close(() => {
+      process.exit(1);
+    });
   }
 }
 
-// Graceful shutdown
-process.once("SIGINT", () => bot.stop("SIGINT"));
-process.once("SIGTERM", () => bot.stop("SIGTERM"));
+// =====================================
+// GRACEFUL SHUTDOWN
+// =====================================
+
+async function shutdown(signal) {
+  if (shuttingDown) return;
+
+  shuttingDown = true;
+
+  console.log(`[SMARTBIZ] Received ${signal}. Shutting down...`);
+
+  botStarted = false;
+  bot.stop(signal);
+
+  server.close(() => {
+    console.log("[SMARTBIZ] Shutdown complete.");
+    process.exit(0);
+  });
+}
+
+process.once("SIGINT", () => shutdown("SIGINT"));
+process.once("SIGTERM", () => shutdown("SIGTERM"));
 
 start();
