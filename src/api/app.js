@@ -789,7 +789,7 @@ export function createApiServer({
 
   app.get("/api/v1/platform/pilot/dashboard", async (request, reply) => {
     if (!await authorizePilotAdmin(request, reply)) return;
-    const [total, byStatus, byPlan, recentLeads, converted, pilotActive] = await Promise.all([
+    const [total, byStatus, byPlan, recentLeads, converted, pilotActive, activationComplete, activationInProgress] = await Promise.all([
       prisma.merchantPilotLead.count(),
       prisma.merchantPilotLead.groupBy({ by: ["status"], _count: { _all: true } }),
       prisma.merchantPilotLead.groupBy({ by: ["preferredPlan"], _count: { _all: true } }),
@@ -800,6 +800,8 @@ export function createApiServer({
       }),
       prisma.merchantPilotLead.count({ where: { status: "CONVERTED" } }),
       prisma.merchantPilotLead.count({ where: { status: "PILOT_ACTIVE" } }),
+      prisma.merchantPilotLead.count({ where: { pilotActivatedAt: { not: null } } }),
+      prisma.merchantPilotLead.count({ where: { status: "PILOT_ACTIVE", pilotActivatedAt: null } }),
     ]);
     return {
       metrics: {
@@ -808,6 +810,10 @@ export function createApiServer({
         contacted: byStatus.find((row) => row.status === "CONTACTED")?._count?._all ?? 0,
         demos: byStatus.find((row) => row.status === "DEMO_SCHEDULED")?._count?._all ?? 0,
         pilotActive,
+        activationComplete,
+        activationInProgress,
+        activationTarget: 10,
+        activationRate: pilotActive ? (activationComplete / pilotActive) * 100 : 0,
         converted,
         lost: byStatus.find((row) => row.status === "LOST")?._count?._all ?? 0,
         conversionRate: total ? (converted / total) * 100 : 0,
@@ -832,6 +838,11 @@ export function createApiServer({
         (value) => value === undefined || value === null || (!Number.isNaN(Date.parse(value)) && value.includes("T")),
         "nextActionAt must be an ISO datetime",
       ),
+      workspaceCreated: z.boolean().optional(),
+      catalogReady: z.boolean().optional(),
+      customerRecordsReady: z.boolean().optional(),
+      firstTransactionRecorded: z.boolean().optional(),
+      secondSessionCompleted: z.boolean().optional(),
       merchantBusinessId: idSchema.nullable().optional(),
     }).strict().refine((value) => Object.keys(value).length > 0), request.body);
     if (!leadId || !body) return sendError(reply, 400, "invalid_pilot_update");
@@ -877,6 +888,14 @@ export function createApiServer({
       if (!paidAndActive) return sendError(reply, 409, "merchant_business_not_paid");
     }
     const now = new Date();
+    const activationKeys = [
+      "workspaceCreated", "catalogReady", "customerRecordsReady",
+      "firstTransactionRecorded", "secondSessionCompleted",
+    ];
+    const activationState = Object.fromEntries(activationKeys.map((key) => [
+      key, body[key] === undefined ? current[key] : body[key],
+    ]));
+    const activationComplete = activationKeys.every((key) => activationState[key] === true);
     const data = {
       ...(body.status ? { status: body.status } : {}),
       ...(body.preferredPlan ? { preferredPlan: body.preferredPlan } : {}),
@@ -885,6 +904,8 @@ export function createApiServer({
       ...(body.assignedTo !== undefined ? { assignedTo: body.assignedTo } : {}),
       ...(body.nextAction !== undefined ? { nextAction: body.nextAction } : {}),
       ...(body.nextActionAt !== undefined ? { nextActionAt: body.nextActionAt ? new Date(body.nextActionAt) : null } : {}),
+      ...Object.fromEntries(activationKeys.filter((key) => body[key] !== undefined).map((key) => [key, body[key]])),
+      pilotActivatedAt: activationComplete ? (current.pilotActivatedAt || now) : null,
       ...(body.merchantBusinessId !== undefined ? { merchantBusinessId: body.merchantBusinessId } : {}),
       ...(body.status === "CONTACTED" && !current.contactedAt ? { contactedAt: now } : {}),
       ...(body.status === "DEMO_SCHEDULED" ? { demoScheduledAt: now } : {}),
@@ -898,10 +919,20 @@ export function createApiServer({
       body.nextAction !== undefined ? "Next action: " + (body.nextAction || "cleared") : null,
       body.nextActionAt !== undefined ? "Follow-up due: " + (body.nextActionAt || "cleared") : null,
     ].filter(Boolean);
+    const activationLabels = {
+      workspaceCreated: "Workspace created",
+      catalogReady: "5+ products/services",
+      customerRecordsReady: "Customer records ready or not applicable",
+      firstTransactionRecorded: "First transaction recorded",
+      secondSessionCompleted: "Second active session completed",
+    };
+    const activationNotes = activationKeys
+      .filter((key) => body[key] !== undefined && body[key] !== current[key])
+      .map((key) => activationLabels[key] + ": " + (body[key] ? "verified" : "not verified"));
     const updated = await prisma.$transaction(async (tx) => {
       const lead = await tx.merchantPilotLead.update({ where: { id: leadId }, data });
-      if ((body.status && body.status !== current.status) || followUpNotes.length) {
-        const activityNotes = [body.lostReason || body.adminNotes || null, ...followUpNotes].filter(Boolean);
+      if ((body.status && body.status !== current.status) || followUpNotes.length || activationNotes.length) {
+        const activityNotes = [body.lostReason || body.adminNotes || null, ...followUpNotes, ...activationNotes].filter(Boolean);
         await tx.merchantPilotActivity.create({
           data: {
             leadId,

@@ -41,6 +41,8 @@ A pilot is considered activated when the merchant has:
 - Recorded a real order or operational transaction.
 - Returned for a second active session within 7 days.
 
+The Pilot Desk stores five operator-verified checkpoints for each merchant: workspace and plan created, 5+ products/services, customer records ready (or not applicable), first transaction recorded, and a second active session within 7 days. Mark a checkpoint only after observing the corresponding evidence in the merchant workspace; these are not automatically inferred from the lead stage.
+
 Marketing consent must be separately and explicitly recorded for customer marketing. Never add customer contacts to campaigns without consent.
 
 ## Weekly scorecard

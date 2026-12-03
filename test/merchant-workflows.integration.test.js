@@ -197,6 +197,29 @@ test("merchant onboarding and tenant workflows persist safely in PostgreSQL", as
         assert.equal(new Date(updatedLead.json().nextActionAt).toISOString(), followUpAt);
       }
     }
+    const activationUpdate = await app.inject({
+      method: "PATCH",
+      url: "/api/v1/platform/pilot/leads/" + pilotLeadId,
+      headers: { "x-smartbiz-pilot-admin-key": "integration-pilot-secret" },
+      payload: {
+        workspaceCreated: true,
+        catalogReady: true,
+        customerRecordsReady: true,
+        firstTransactionRecorded: true,
+        secondSessionCompleted: true,
+      },
+    });
+    assert.equal(activationUpdate.statusCode, 200, activationUpdate.body);
+    assert.ok(activationUpdate.json().pilotActivatedAt);
+    assert.equal(activationUpdate.json().workspaceCreated, true);
+    const activationDashboard = await app.inject({
+      method: "GET", url: "/api/v1/platform/pilot/dashboard",
+      headers: { "x-smartbiz-pilot-admin-key": "integration-pilot-secret" },
+    });
+    assert.equal(activationDashboard.json().metrics.activationComplete, 1);
+    assert.equal(activationDashboard.json().metrics.activationInProgress, 0);
+    assert.equal(activationDashboard.json().metrics.activationTarget, 10);
+
     const freeBusinessConversion = await app.inject({
       method: "PATCH",
       url: "/api/v1/platform/pilot/leads/" + pilotLeadId,
@@ -219,8 +242,9 @@ test("merchant onboarding and tenant workflows persist safely in PostgreSQL", as
       headers: { "x-smartbiz-pilot-admin-key": "integration-pilot-secret" },
     });
     assert.equal(conversionDashboard.json().metrics.converted, 1);
+    assert.equal(conversionDashboard.json().metrics.activationComplete, 1);
     const pilotActivities = await prisma.merchantPilotActivity.findMany({ where: { leadId: pilotLeadId } });
-    assert.equal(pilotActivities.length, 5);
+    assert.equal(pilotActivities.length, 6);
 
     const cancellation = await app.inject({
       method: "POST", url: "/api/v1/businesses/" + businessB.businessId + "/subscription/cancel", headers: otherHeaders, payload: {},

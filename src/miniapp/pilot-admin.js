@@ -2,6 +2,13 @@
   const $ = (id) => document.getElementById(id);
   let adminKey = "";
   const statusLabels = ["NEW","CONTACTED","DEMO_SCHEDULED","PILOT_ACTIVE","CONVERTED","LOST"];
+  const activationFields = [
+    ["workspaceCreated","Workspace created and plan selected"],
+    ["catalogReady","At least 5 products/services added"],
+    ["customerRecordsReady","10 customer records added or marked not applicable"],
+    ["firstTransactionRecorded","First order / transaction recorded"],
+    ["secondSessionCompleted","Second active session completed within 7 days"],
+  ];
   async function api(path, options = {}) {
     const response = await fetch(path, {
       ...options,
@@ -38,6 +45,8 @@
     root.append(
       metric(m.total,"Total inquiries"),metric(m.new,"New"),metric(m.contacted,"Contacted"),
       metric(m.demos,"Demos scheduled"),metric(m.pilotActive,"Active pilots"),
+      metric(m.activationComplete+"/"+m.activationTarget,"Activated merchants"),
+      metric(m.activationInProgress,"Setup in progress"),
       metric(m.converted,"Converted · "+m.conversionRate.toFixed(1)+"%")
     );
   }
@@ -59,6 +68,19 @@
         const due = lead.nextActionAt ? new Date(lead.nextActionAt).toLocaleString() : "No due date";
         card.append(element("p","Owner: "+(lead.assignedTo||"Unassigned")+" · Next action: "+(lead.nextAction||"Not set")+" · Due: "+due));
       }
+      const activationCount=activationFields.filter(([key])=>Boolean(lead[key])).length;
+      const activationPanel=element("section",undefined,"activation-panel");
+      activationPanel.append(element("strong","Activation verification · "+activationCount+"/5"));
+      activationPanel.append(element("p","Mark each checkpoint only after the team verifies it. Customer records may be marked ready when not applicable.","muted"));
+      const activationList=element("div",undefined,"activation-list");
+      const activationInputs={};
+      activationFields.forEach(([key,label])=>{
+        const wrapper=element("label",undefined,"activation-check");
+        const checkbox=element("input");checkbox.type="checkbox";checkbox.id=key+"-"+lead.id;checkbox.checked=Boolean(lead[key]);
+        wrapper.append(checkbox,element("span",label));activationList.append(wrapper);activationInputs[key]=checkbox;
+      });
+      activationPanel.append(activationList);
+      card.append(activationPanel);
       const controls=element("div",undefined,"lead-grid");
       const statusLabel=element("label","Pipeline stage"); statusLabel.htmlFor="status-"+lead.id;
       const select=element("select");select.id="status-"+lead.id;
@@ -90,6 +112,7 @@
             nextAction:nextAction.value.trim()||null,
             nextActionAt:due.value?new Date(due.value).toISOString():null,
           };
+          activationFields.forEach(([key])=>{payload[key]=activationInputs[key].checked;});
           if(select.value==="LOST"||lost.value.trim())payload.lostReason=lost.value.trim()||null;
           if(select.value==="CONVERTED"||business.value.trim())payload.merchantBusinessId=business.value.trim()||null;
           await api("/api/v1/platform/pilot/leads/"+encodeURIComponent(lead.id),{method:"PATCH",body:JSON.stringify(payload)});

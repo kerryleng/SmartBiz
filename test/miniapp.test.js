@@ -38,6 +38,9 @@ test("serves public merchant pilot intake and private pilot desk without cache",
   assert.equal(adminScript.statusCode, 200);
   assert.ok(adminScript.body.includes("x-smartbiz-pilot-admin-key"));
   assert.ok(adminScript.body.includes("Assigned owner (required before Contacted)"));
+  assert.ok(adminScript.body.includes("Activation verification"));
+  assert.ok(adminScript.body.includes("Second active session completed within 7 days"));
+  assert.ok(adminScript.body.includes("activationComplete"));
   assert.ok(adminScript.body.includes("nextActionAt"));
   assert.ok(adminScript.body.includes("adminKey"));
   await app.close();

@@ -795,6 +795,12 @@ model MerchantPilotLead {
   assignedTo          String?
   nextAction           String?
   nextActionAt         DateTime?
+  workspaceCreated    Boolean                   @default(false)
+  catalogReady        Boolean                   @default(false)
+  customerRecordsReady Boolean                  @default(false)
+  firstTransactionRecorded Boolean               @default(false)
+  secondSessionCompleted Boolean                 @default(false)
+  pilotActivatedAt    DateTime?
   merchantBusinessId  String?
   contactedAt         DateTime?
   demoScheduledAt     DateTime?
@@ -810,6 +816,7 @@ model MerchantPilotLead {
   @@index([status, createdAt])
   @@index([preferredPlan, status])
   @@index([nextActionAt, status])
+  @@index([status, pilotActivatedAt])
   @@index([phone])
   @@index([merchantBusinessId])
 }
