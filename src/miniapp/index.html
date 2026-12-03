@@ -64,6 +64,12 @@ nav button[aria-current="page"]{outline:2px solid var(--tg-theme-button-color,#2
 .crm-purchase{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 10px;padding:7px 0;font-size:12px}
 .crm-purchase span,.crm-purchase small{overflow-wrap:anywhere}
 .crm-purchase small{grid-column:1/-1;color:var(--tg-theme-hint-color,#687386)}
+textarea{width:100%;min-height:100px;padding:12px;border:1px solid var(--tg-theme-hint-color,#ccd2da);border-radius:10px;font:inherit;color:inherit;background:var(--tg-theme-bg-color,#fff);resize:vertical}
+.crm-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+.crm-actions button{font-size:12px;padding:9px 11px}
+input[type="checkbox"]{width:auto;min-width:20px;min-height:20px;vertical-align:middle;margin:8px}
+#view-content .panel>p{font-size:12px}
+
 </style></head>
 <body><main>
 <header><div class="brand">SMARTBIZ</div><h1>Business workspace</h1><p>Manage your business operations securely from Telegram.</p></header>
@@ -79,7 +85,7 @@ nav button[aria-current="page"]{outline:2px solid var(--tg-theme-button-color,#2
 <section id="dashboard" class="hidden">
 <div class="panel"><div class="topline"><div><div class="muted">CURRENT BUSINESS</div><h2 id="business-name-heading">Workspace</h2><div id="business-meta" class="muted"></div></div><button id="switch-workspace" class="secondary">Switch</button></div>
 <div id="subscription-line" class="muted"></div></div>
-<nav aria-label="Business sections"><button data-view="overview" aria-current="page">Overview</button><button data-view="products">Products</button><button data-view="customers">Customers</button><button data-view="crm">CRM</button><button data-view="orders">Orders</button><button data-view="payments">Payments</button><button data-view="inventory">Inventory</button><button data-view="profile">Profile</button></nav>
+<nav aria-label="Business sections"><button data-view="overview" aria-current="page">Overview</button><button data-view="products">Products</button><button data-view="customers">Customers</button><button data-view="crm">CRM</button><button data-view="marketing">Marketing</button><button data-view="loyalty">Loyalty</button><button data-view="orders">Orders</button><button data-view="payments">Payments</button><button data-view="inventory">Inventory</button><button data-view="profile">Profile</button></nav>
 <div id="view-content"></div><p id="dashboard-message" role="status" aria-live="polite"></p>
 </section>
 <p class="muted">SmartBiz verifies your Telegram identity. Workspace access is based on active membership and role.</p>
