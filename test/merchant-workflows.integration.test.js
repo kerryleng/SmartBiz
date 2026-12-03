@@ -1,0 +1,183 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { createHmac } from "node:crypto";
+import { PrismaPg } from "@prisma/adapter-pg";
+import { PrismaClient } from "../src/generated/prisma/client.js";
+import { createApiServer } from "../src/api/app.js";
+
+const token = "merchant-workflow-integration-test-token";
+const adapter = new PrismaPg({ connectionString: process.env.DATABASE_URL });
+const prisma = new PrismaClient({ adapter });
+
+function authHeaders(telegramId, firstName = "Integration") {
+  const params = new URLSearchParams({
+    auth_date: String(Math.floor(Date.now() / 1000)),
+    user: JSON.stringify({ id: telegramId, first_name: firstName }),
+  });
+  const data = [...params.entries()].sort(([a], [b]) => a.localeCompare(b))
+    .map(([key, value]) => `${key}=${value}`).join("\n");
+  const secret = createHmac("sha256", "WebAppData").update(token).digest();
+  params.set("hash", createHmac("sha256", secret).update(data).digest("hex"));
+  return { authorization: `tma ${params.toString()}` };
+}
+
+test("merchant onboarding and tenant workflows persist safely in PostgreSQL", async () => {
+  const ownerId = Number(BigInt(Date.now()) * 10n + 11n);
+  const otherOwnerId = ownerId + 1;
+  const staffId = ownerId + 2;
+  const ownerHeaders = authHeaders(ownerId, "Owner");
+  const otherHeaders = authHeaders(otherOwnerId, "Other");
+  const staffHeaders = authHeaders(staffId, "Staff");
+  const app = createApiServer({ prisma, botToken: token });
+  const createdBusinessIds = [];
+
+  try {
+    const onboard = await app.inject({
+      method: "POST", url: "/api/v1/onboarding", headers: ownerHeaders,
+      payload: { name: "Integration Restaurant", type: "RESTAURANT", currency: "USD" },
+    });
+    assert.equal(onboard.statusCode, 201, onboard.body);
+    const businessA = onboard.json();
+    createdBusinessIds.push(businessA.businessId);
+    assert.equal(businessA.role, "OWNER");
+    assert.equal(businessA.plan, "FREE");
+
+    const businessRecord = await prisma.business.findUnique({
+      where: { id: businessA.businessId }, include: { members: true, subscription: { include: { plan: true } } },
+    });
+    assert.equal(businessRecord.members.length, 1);
+    assert.equal(businessRecord.members[0].role, "OWNER");
+    assert.equal(businessRecord.subscription.status, "ACTIVE");
+    assert.equal(businessRecord.subscription.plan.code, "FREE");
+
+    const otherOnboard = await app.inject({
+      method: "POST", url: "/api/v1/onboarding", headers: otherHeaders,
+      payload: { name: "Other Merchant", type: "ONLINE_SELLER" },
+    });
+    assert.equal(otherOnboard.statusCode, 201, otherOnboard.body);
+    const businessB = otherOnboard.json();
+    createdBusinessIds.push(businessB.businessId);
+
+    const staffUser = await prisma.user.create({ data: { telegramId: BigInt(staffId), firstName: "Staff" } });
+    await prisma.businessMember.create({
+      data: { businessId: businessA.businessId, userId: staffUser.id, role: "STAFF" },
+    });
+
+    const categoryResponse = await app.inject({
+      method: "POST", url: `/api/v1/businesses/${businessA.businessId}/categories`,
+      headers: ownerHeaders, payload: { name: "Drinks" },
+    });
+    assert.equal(categoryResponse.statusCode, 201, categoryResponse.body);
+    const category = categoryResponse.json();
+
+    const productResponse = await app.inject({
+      method: "POST", url: `/api/v1/businesses/${businessA.businessId}/products`,
+      headers: ownerHeaders, payload: { name: "Coffee", categoryId: category.id, price: 2.5, status: "ACTIVE", trackInventory: true },
+    });
+    assert.equal(productResponse.statusCode, 201, productResponse.body);
+    const product = productResponse.json();
+
+    const customerResponse = await app.inject({
+      method: "POST", url: `/api/v1/businesses/${businessA.businessId}/customers`,
+      headers: ownerHeaders, payload: { displayName: "Test Customer", phone: "012345678" },
+    });
+    assert.equal(customerResponse.statusCode, 201, customerResponse.body);
+    const customer = customerResponse.json();
+
+    const orderResponse = await app.inject({
+      method: "POST", url: `/api/v1/businesses/${businessA.businessId}/orders`,
+      headers: ownerHeaders, payload: { customerId: customer.id, items: [{ productId: product.id, quantity: 2 }] },
+    });
+    assert.equal(orderResponse.statusCode, 201, orderResponse.body);
+    assert.equal(orderResponse.json().total, "5.00");
+    assert.equal(orderResponse.json().items.length, 1);
+
+    const crossTenantOrder = await app.inject({
+      method: "POST", url: `/api/v1/businesses/${businessA.businessId}/orders`,
+      headers: ownerHeaders, payload: { items: [{ productId: product.id, quantity: 1 }], customerId: null },
+    });
+    assert.equal(crossTenantOrder.statusCode, 201);
+    const foreignProductOrder = await app.inject({
+      method: "POST", url: `/api/v1/businesses/${businessA.businessId}/orders`,
+      headers: ownerHeaders, payload: { items: [{ productId: (await prisma.product.create({
+        data: { businessId: businessB.businessId, name: "Foreign product", price: "9.00", status: "ACTIVE" },
+      })).id, quantity: 1 }] },
+    });
+    assert.equal(foreignProductOrder.statusCode, 400);
+    assert.equal(foreignProductOrder.json().error, "invalid_reference");
+
+    const foreignCategory = await prisma.category.create({ data: { businessId: businessB.businessId, name: "Foreign category" } });
+    const crossCategoryProduct = await app.inject({
+      method: "POST", url: `/api/v1/businesses/${businessA.businessId}/products`,
+      headers: ownerHeaders, payload: { name: "Invalid category product", categoryId: foreignCategory.id, price: 1 },
+    });
+    assert.equal(crossCategoryProduct.statusCode, 400);
+
+    const adjustment = await app.inject({
+      method: "POST", url: `/api/v1/businesses/${businessA.businessId}/inventory/adjustments`,
+      headers: ownerHeaders, payload: { productId: product.id, quantityChange: 10, type: "OPENING" },
+    });
+    assert.equal(adjustment.statusCode, 200, adjustment.body);
+    assert.equal(adjustment.json().quantity, "10.000");
+    const movements = await prisma.inventoryMovement.findMany({ where: { businessId: businessA.businessId, productId: product.id } });
+    assert.equal(movements.length, 1);
+    assert.equal(movements[0].quantity, "10.000");
+
+    const negativeStock = await app.inject({
+      method: "POST", url: `/api/v1/businesses/${businessA.businessId}/inventory/adjustments`,
+      headers: ownerHeaders, payload: { productId: product.id, quantityChange: -11, type: "ADJUSTMENT" },
+    });
+    assert.equal(negativeStock.statusCode, 409);
+    assert.equal((await prisma.inventoryItem.findUnique({
+      where: { businessId_productId: { businessId: businessA.businessId, productId: product.id } },
+    })).quantity, "10.000");
+
+    const staffWrite = await app.inject({
+      method: "POST", url: `/api/v1/businesses/${businessA.businessId}/products`,
+      headers: staffHeaders, payload: { name: "Staff forbidden product", price: 1 },
+    });
+    assert.equal(staffWrite.statusCode, 403);
+
+    const clinicOnboard = await app.inject({
+      method: "POST", url: "/api/v1/onboarding", headers: ownerHeaders,
+      payload: { name: "Integration Clinic", type: "CLINIC" },
+    });
+    assert.equal(clinicOnboard.statusCode, 201, clinicOnboard.body);
+    const clinicId = clinicOnboard.json().businessId;
+    createdBusinessIds.push(clinicId);
+    const booking = await app.inject({
+      method: "POST", url: `/api/v1/businesses/${clinicId}/bookings`,
+      headers: ownerHeaders,
+      payload: { serviceName: "General consultation", startsAt: new Date(Date.now() + 86400000).toISOString() },
+    });
+    assert.equal(booking.statusCode, 201, booking.body);
+    assert.equal(booking.json().status, "REQUESTED");
+
+    const nonClinicBooking = await app.inject({
+      method: "POST", url: `/api/v1/businesses/${businessA.businessId}/bookings`,
+      headers: ownerHeaders,
+      payload: { serviceName: "Not allowed", startsAt: new Date(Date.now() + 86400000).toISOString() },
+    });
+    assert.equal(nonClinicBooking.statusCode, 403);
+    assert.equal(nonClinicBooking.json().error, "clinic_booking_only");
+
+    const unauthorizedTenant = await app.inject({
+      method: "GET", url: `/api/v1/businesses/${businessB.businessId}/profile`, headers: ownerHeaders,
+    });
+    assert.equal(unauthorizedTenant.statusCode, 403);
+
+    const tenantAProducts = await prisma.product.findMany({ where: { businessId: businessA.businessId } });
+    assert.equal(tenantAProducts.length, 1);
+    assert.equal(tenantAProducts[0].id, product.id);
+  } finally {
+    await app.close();
+    for (const businessId of createdBusinessIds) {
+      await prisma.business.deleteMany({ where: { id: businessId } });
+    }
+    await prisma.user.deleteMany({ where: { telegramId: { in: [BigInt(ownerId), BigInt(otherOwnerId), BigInt(staffId)] } } });
+  }
+});
+
+test.after(async () => {
+  await prisma.$disconnect();
+});
