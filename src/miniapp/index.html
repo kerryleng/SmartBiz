@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <title>SmartBiz</title>
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <script src="/app.js" defer></script>
+  <style>
+    :root { color-scheme: light dark; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--tg-theme-bg-color, #f5f6f8); color: var(--tg-theme-text-color, #17202a); }
+    main { width: min(100% - 32px, 520px); margin: 0 auto; padding: 28px 0 calc(28px + env(safe-area-inset-bottom)); }
+    header { margin-bottom: 26px; }
+    .brand { font-size: 13px; letter-spacing: .12em; font-weight: 800; color: var(--tg-theme-button-color, #2878d0); }
+    h1 { font-size: 28px; margin: 8px 0; }
+    p { color: var(--tg-theme-hint-color, #687386); line-height: 1.5; }
+    section { background: var(--tg-theme-secondary-bg-color, #fff); border-radius: 18px; padding: 22px; }
+    label { display: block; font-size: 13px; font-weight: 650; margin: 16px 0 7px; }
+    input, select { width: 100%; border: 1px solid var(--tg-theme-hint-color, #ccd2da); border-radius: 11px; padding: 13px; font: inherit; color: var(--tg-theme-text-color, #17202a); background: var(--tg-theme-bg-color, #fff); }
+    button { width: 100%; border: 0; border-radius: 12px; padding: 14px; margin-top: 20px; background: var(--tg-theme-button-color, #2878d0); color: var(--tg-theme-button-text-color, #fff); font: inherit; font-weight: 700; }
+    button:disabled { opacity: .55; }
+    #message { min-height: 24px; font-size: 13px; }
+    .error { color: #d04444; } .success { color: #22965c; }
+    .note { font-size: 12px; margin-top: 18px; }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <div class="brand">SMARTBIZ</div>
+      <h1>Run your business in one place.</h1>
+      <p>Set up your business workspace to manage customers, products, orders and daily operations.</p>
+    </header>
+    <section aria-labelledby="setup-title">
+      <h2 id="setup-title">Create your workspace</h2>
+      <form id="onboarding-form">
+        <label for="business-name">Business name</label>
+        <input id="business-name" name="name" maxlength="160" autocomplete="organization" placeholder="e.g. Kerry Coffee" required>
+        <label for="business-type">Business type</label>
+        <select id="business-type" name="type" required>
+          <option value="RESTAURANT">Restaurant or cafe</option>
+          <option value="ONLINE_SELLER">Online seller</option>
+          <option value="CLINIC">Healthcare clinic</option>
+          <option value="OTHER">Other business</option>
+        </select>
+        <label for="business-phone">Phone (optional)</label>
+        <input id="business-phone" name="phone" maxlength="40" type="tel" autocomplete="tel" placeholder="+855">
+        <label for="business-currency">Default currency</label>
+        <select id="business-currency" name="currency">
+          <option value="USD">USD — US Dollar</option>
+          <option value="KHR">KHR — Cambodian Riel</option>
+        </select>
+        <button id="submit-button" type="submit">Create free workspace</button>
+        <p id="message" role="status" aria-live="polite"></p>
+      </form>
+    </section>
+    <p class="note">Your Telegram identity is verified securely by SmartBiz. Your business data is kept in its own workspace.</p>
+  </main>
+</body>
+</html>
