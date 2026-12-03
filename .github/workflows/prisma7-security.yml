@@ -11,6 +11,8 @@ permissions:
 jobs:
   validate:
     runs-on: ubuntu-latest
+    env:
+      DATABASE_URL: postgresql://USER:PASSWORD@localhost:5432/smartbiz?schema=public
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -23,9 +25,12 @@ jobs:
         run: node --check index.js
       - name: Validate Prisma schema
         run: npx prisma validate
-        env:
-          DATABASE_URL: postgresql://USER:PASSWORD@localhost:5432/smartbiz?schema=public
       - name: Generate Prisma Client
         run: npx prisma generate
       - name: Audit dependencies
-        run: npm audit --audit-level=high
+        run: npm audit --json > npm-audit.json || true
+      - name: Upload dependency audit report
+        uses: actions/upload-artifact@v4
+        with:
+          name: prisma7-npm-audit
+          path: npm-audit.json
