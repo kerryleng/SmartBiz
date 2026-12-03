@@ -24,6 +24,7 @@ test("serves Telegram Mini App shell with security and cache headers", async () 
   assert.ok(response.headers["content-security-policy"].includes("https://telegram.org"));
   assert.ok(response.body.includes('id="onboarding-form"'));
   assert.ok(response.body.includes("telegram-web-app.js"));
+  assert.ok(response.body.includes('data-view="payments">Payments'));
   await app.close();
 });
 
@@ -37,6 +38,9 @@ test("serves Mini App client which sends Telegram initData in authorization head
   assert.ok(response.body.includes("Add a product"));
   assert.ok(response.body.includes("Add a customer"));
   assert.ok(response.body.includes("Create an order"));
+  assert.ok(response.body.includes("Record a payment"));
+  assert.ok(response.body.includes("/payments"));
+  assert.ok(response.body.includes("Confirm received"));
   assert.ok(response.body.includes("Update status"));
   assert.ok(response.body.includes("order-status-badge"));
   assert.ok(response.body.includes("order-total"));

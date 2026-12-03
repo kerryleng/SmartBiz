@@ -98,6 +98,7 @@ model User {
 
   memberships BusinessMember[]
   orderStatusChanges OrderStatusHistory[]
+  paymentStatusChanges PaymentStatusHistory[] @relation("PaymentStatusChangedBy")
   createdBusinesses Business[] @relation("BusinessCreator")
 
   @@index([username])
@@ -327,12 +328,30 @@ model Payment {
   createdAt          DateTime      @default(now())
   updatedAt          DateTime      @updatedAt
 
-  business Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
-  order    Order?   @relation(fields: [businessId, orderId], references: [businessId, id], onDelete: Restrict)
+  business     Business                @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  order        Order?                  @relation(fields: [businessId, orderId], references: [businessId, id], onDelete: Restrict)
+  statusHistory PaymentStatusHistory[]
 
   @@unique([businessId, id])
   @@index([businessId, status, createdAt])
+  @@index([businessId, orderId, status])
   @@index([businessId, providerReference])
+}
+
+model PaymentStatusHistory {
+  id              String        @id @default(cuid())
+  businessId      String
+  paymentId       String
+  previousStatus  PaymentStatus?
+  newStatus       PaymentStatus
+  changedByUserId String
+  createdAt       DateTime      @default(now())
+
+  payment   Payment @relation(fields: [businessId, paymentId], references: [businessId, id], onDelete: Cascade)
+  changedBy User    @relation("PaymentStatusChangedBy", fields: [changedByUserId], references: [id], onDelete: Restrict)
+
+  @@index([businessId, paymentId, createdAt])
+  @@index([changedByUserId, createdAt])
 }
 
 model InventoryItem {

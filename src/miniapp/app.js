@@ -168,7 +168,7 @@
         heading.append(node("strong", order.orderNumber || order.id, "order-number"));
         heading.append(node("span", order.status, `order-status-badge status-${String(order.status).toLowerCase()}`));
         card.append(heading);
-        card.append(node("strong", `${state.business.currency} ${Number(order.total).toFixed(2)}`, "order-total"));
+        card.append(node("strong", `${order.currency || state.business.currency} ${Number(order.total).toFixed(2)}`, "order-total"));
         if (Array.isArray(order.items) && order.items.length) {
           card.append(node("small", order.items.map((item) => `${item.productName} × ${Number(item.quantity)}`).join(" · "), "order-products"));
         }
@@ -223,6 +223,122 @@
         ordersPanel.append(card);
       });
       root.append(form, ordersPanel);
+    } else if (state.view === "payments") {
+      const [records, orders] = await Promise.all([api(base + "/payments"), api(base + "/orders")]);
+      const reservedByOrder = new Map();
+      records.forEach((payment) => {
+        if (["PENDING", "VERIFYING", "VERIFIED"].includes(payment.status)) {
+          reservedByOrder.set(payment.orderId, (reservedByOrder.get(payment.orderId) || 0) + Number(payment.amount));
+        }
+      });
+      const payableOrders = orders.filter((order) => {
+        const outstanding = Number(order.total) - (reservedByOrder.get(order.id) || 0);
+        return order.status !== "CANCELED" && outstanding > 0.000001;
+      });
+      const canManagePayments = ["OWNER", "ADMIN", "MANAGER"].includes(state.business.role);
+      const canRefundPayments = ["OWNER", "ADMIN"].includes(state.business.role);
+      const form = node("form", undefined, "panel");
+      form.dataset.create = "payment";
+      form.append(node("h2", "Record a payment"));
+      if (!canManagePayments) form.append(node("p", "Only owners, admins and managers can record or update payments."));
+      const orderLabel = node("label", "Order"); orderLabel.htmlFor = "payment-order";
+      const orderSelect = node("select"); orderSelect.id = "payment-order"; orderSelect.name = "orderId"; orderSelect.required = true;
+      payableOrders.forEach((order) => {
+        const balance = Number(order.total) - (reservedByOrder.get(order.id) || 0);
+        const option = node("option", `${order.orderNumber} · Balance ${order.currency || state.business.currency} ${balance.toFixed(2)}`);
+        option.value = order.id;
+        orderSelect.append(option);
+      });
+      if (!payableOrders.length) {
+        const option = node("option", "No orders with an outstanding balance");
+        option.value = "";
+        orderSelect.append(option);
+      }
+      form.append(orderLabel, orderSelect);
+
+      const methodLabel = node("label", "Payment method"); methodLabel.htmlFor = "payment-method";
+      const method = node("select"); method.id = "payment-method"; method.name = "method";
+      [["KHQR", "KHQR"], ["CASH", "Cash"], ["BANK_TRANSFER", "Bank transfer"], ["OTHER", "Other"]]
+        .forEach(([value, label]) => { const option = node("option", label); option.value = value; method.append(option); });
+      form.append(methodLabel, method);
+
+      const amountLabel = node("label", "Payment amount"); amountLabel.htmlFor = "payment-amount";
+      const amount = node("input"); amount.id = "payment-amount"; amount.name = "amount"; amount.type = "number";
+      amount.min = "0.01"; amount.step = "0.01"; amount.required = true;
+      form.append(amountLabel, amount);
+
+      const referenceLabel = node("label", "Transaction reference (optional)"); referenceLabel.htmlFor = "payment-reference";
+      const reference = node("input"); reference.id = "payment-reference"; reference.name = "providerReference";
+      reference.type = "text"; reference.maxLength = 160;
+      form.append(referenceLabel, reference);
+      form.append(node("p", "New records stay pending until a manager confirms the funds were received."));
+      const submit = node("button", "Save payment", "primary"); submit.type = "submit";
+      if (!canManagePayments || !payableOrders.length) submit.disabled = true;
+      form.append(submit);
+
+      const paymentsPanel = node("section", undefined, "panel");
+      paymentsPanel.append(node("h2", "Payment records"));
+      if (!records.length) paymentsPanel.append(node("p", "No payments recorded yet."));
+      const transitions = {
+        PENDING: ["VERIFYING", "VERIFIED", "FAILED"],
+        VERIFYING: ["VERIFIED", "FAILED"],
+        VERIFIED: ["REFUNDED"],
+        FAILED: ["PENDING"],
+        REFUNDED: [],
+      };
+      records.forEach((payment) => {
+        const card = node("article", undefined, "payment-card item");
+        const heading = node("div", undefined, "order-heading");
+        heading.append(node("strong", payment.order?.orderNumber || "Order", "order-number"));
+        heading.append(node("span", payment.status, `payment-status-badge payment-status-${String(payment.status).toLowerCase()}`));
+        card.append(heading);
+        card.append(node("strong", `${payment.currency || state.business.currency} ${Number(payment.amount).toFixed(2)}`, "order-total"));
+        const methodNames = { KHQR: "KHQR", CASH: "Cash", BANK_TRANSFER: "Bank transfer", OTHER: "Other" };
+        card.append(node("small", methodNames[payment.method] || payment.method, "order-products"));
+        if (payment.providerReference) card.append(node("small", `Reference: ${payment.providerReference}`, "order-history"));
+        if (payment.createdAt) card.append(node("small", `Recorded: ${new Date(payment.createdAt).toLocaleString()}`, "order-history"));
+        if (payment.verifiedAt) card.append(node("small", `Verified: ${new Date(payment.verifiedAt).toLocaleString()}`, "order-history"));
+        const latest = payment.statusHistory?.[0];
+        if (latest?.createdAt) {
+          const actor = latest.changedBy
+            ? [latest.changedBy.firstName, latest.changedBy.lastName].filter(Boolean).join(" ") || latest.changedBy.username
+            : "";
+          card.append(node("small", `Last status update: ${new Date(latest.createdAt).toLocaleString()}${actor ? ` · ${actor}` : ""}`, "order-history"));
+        }
+        const nextStatuses = (transitions[payment.status] || []).filter((status) => status !== "REFUNDED" || canRefundPayments);
+        if (canManagePayments && nextStatuses.length) {
+          const controls = node("div", undefined, "order-status-controls");
+          const select = node("select");
+          select.setAttribute("aria-label", `Next status for payment ${payment.id}`);
+          const placeholder = node("option", "Choose payment action…"); placeholder.value = ""; placeholder.selected = true;
+          select.append(placeholder);
+          nextStatuses.forEach((status) => {
+            const label = { VERIFYING: "Mark verifying", VERIFIED: "Confirm received", FAILED: "Mark failed", PENDING: "Reopen pending", REFUNDED: "Record refunded" }[status] || status;
+            const option = node("option", label); option.value = status; select.append(option);
+          });
+          const update = node("button", "Update payment", "primary order-update-button");
+          update.type = "button"; update.disabled = true;
+          select.addEventListener("change", () => { update.disabled = !select.value; });
+          update.addEventListener("click", async () => {
+            if (!select.value) return;
+            update.disabled = true; select.disabled = true;
+            try {
+              await api(`${base}/payments/${encodeURIComponent(payment.id)}/status`, {
+                method: "PATCH", body: JSON.stringify({ status: select.value }),
+              });
+              message("Payment status updated.", "success");
+              await renderView();
+            } catch (error) {
+              message(error.message, "error");
+              select.disabled = false; update.disabled = false;
+            }
+          });
+          controls.append(select, update);
+          card.append(controls);
+        }
+        paymentsPanel.append(card);
+      });
+      root.append(form, paymentsPanel);
     } else if (state.view === "inventory") {
       const [records, products] = await Promise.all([api(base + "/inventory"), api(base + "/products")]);
       const form = node("form", undefined, "panel"); form.dataset.create = "inventory";
@@ -293,11 +409,14 @@
         payload = { items: productIds.map((productId, index) => ({ productId, quantity: Number(quantities[index]) })) };
         const customerId = String(values.get("customerId") || "").trim();
         if (customerId) payload.customerId = customerId;
+      } else if (form.dataset.create === "payment") {
+        path = "payments";
+        payload.amount = Number(payload.amount);
       } else path = "inventory/adjustments";
       if (form.dataset.create === "inventory") payload.quantityChange = Number(payload.quantityChange);
       const method = form.dataset.create === "profile" ? "PATCH" : "POST";
       await api(`/api/v1/businesses/${id}/${path}`, { method, body: JSON.stringify(payload) });
-      const labels = { product: "Product saved.", customer: "Customer saved.", profile: "Business profile updated.", order: "Order created.", inventory: "Stock adjustment saved." };
+      const labels = { product: "Product saved.", customer: "Customer saved.", profile: "Business profile updated.", order: "Order created.", inventory: "Stock adjustment saved.", payment: "Payment recorded as pending." };
       message(labels[form.dataset.create], "success");
       if (form.dataset.create === "profile") {
         state.business.name = payload.name;

@@ -34,7 +34,7 @@ test("merchant onboarding and tenant workflows persist safely in PostgreSQL", as
   try {
     const onboard = await app.inject({
       method: "POST", url: "/api/v1/onboarding", headers: ownerHeaders,
-      payload: { name: "Integration Restaurant", type: "RESTAURANT", currency: "USD" },
+      payload: { name: "Integration Restaurant", type: "RESTAURANT", currency: "KHR" },
     });
     assert.equal(onboard.statusCode, 201, onboard.body);
     const businessA = onboard.json();
@@ -49,6 +49,7 @@ test("merchant onboarding and tenant workflows persist safely in PostgreSQL", as
     assert.equal(businessRecord.members[0].role, "OWNER");
     assert.equal(businessRecord.subscription.status, "ACTIVE");
     assert.equal(businessRecord.subscription.plan.code, "FREE");
+    assert.equal(businessRecord.currency, "KHR");
 
     const otherOnboard = await app.inject({
       method: "POST", url: "/api/v1/onboarding", headers: otherHeaders,
@@ -93,6 +94,7 @@ test("merchant onboarding and tenant workflows persist safely in PostgreSQL", as
     });
     assert.equal(orderResponse.statusCode, 201, orderResponse.body);
     assert.equal(Number(orderResponse.json().total), 5);
+    assert.equal(orderResponse.json().currency, "KHR");
     assert.equal(orderResponse.json().items.length, 1);
     assert.equal(orderResponse.json().status, "PENDING");
     const createdOrderHistory = await prisma.orderStatusHistory.findMany({
@@ -128,6 +130,51 @@ test("merchant onboarding and tenant workflows persist safely in PostgreSQL", as
     assert.equal(completedSummary.statusCode, 200);
     assert.equal(completedSummary.json().completedOrderCount, 1);
     assert.equal(completedSummary.json().completedSalesTotal, 5);
+
+    const paymentResponse = await app.inject({
+      method: "POST",
+      url: `/api/v1/businesses/${businessA.businessId}/payments`,
+      headers: ownerHeaders,
+      payload: { orderId: orderResponse.json().id, method: "CASH", amount: 5 },
+    });
+    assert.equal(paymentResponse.statusCode, 201, paymentResponse.body);
+    assert.equal(paymentResponse.json().status, "PENDING");
+    assert.equal(Number(paymentResponse.json().amount), 5);
+    assert.equal(paymentResponse.json().currency, "KHR");
+    const paymentId = paymentResponse.json().id;
+    const pendingPaymentHistory = await prisma.paymentStatusHistory.findMany({
+      where: { businessId: businessA.businessId, paymentId },
+      orderBy: { createdAt: "asc" },
+    });
+    assert.equal(pendingPaymentHistory.length, 1);
+    assert.equal(pendingPaymentHistory[0].previousStatus, null);
+    assert.equal(pendingPaymentHistory[0].newStatus, "PENDING");
+    assert.equal(pendingPaymentHistory[0].changedByUserId, (await prisma.user.findUnique({
+      where: { telegramId: BigInt(ownerId) },
+    })).id);
+    const verifiedPayment = await app.inject({
+      method: "PATCH",
+      url: `/api/v1/businesses/${businessA.businessId}/payments/${paymentResponse.json().id}/status`,
+      headers: ownerHeaders,
+      payload: { status: "VERIFIED" },
+    });
+    assert.equal(verifiedPayment.statusCode, 200, verifiedPayment.body);
+    assert.equal(verifiedPayment.json().status, "VERIFIED");
+    assert.ok(verifiedPayment.json().verifiedAt);
+    const fullPaymentHistory = await prisma.paymentStatusHistory.findMany({
+      where: { businessId: businessA.businessId, paymentId },
+      orderBy: { createdAt: "asc" },
+    });
+    assert.deepEqual(fullPaymentHistory.map((entry) => entry.newStatus), ["PENDING", "VERIFIED"]);
+    assert.deepEqual(fullPaymentHistory.map((entry) => entry.previousStatus), [null, "PENDING"]);
+    const listedPayments = await app.inject({
+      method: "GET",
+      url: `/api/v1/businesses/${businessA.businessId}/payments`,
+      headers: ownerHeaders,
+    });
+    assert.equal(listedPayments.statusCode, 200);
+    assert.equal(listedPayments.json().length, 1);
+    assert.equal(listedPayments.json()[0].order.orderNumber, orderResponse.json().orderNumber);
 
     const crossTenantOrder = await app.inject({
       method: "POST", url: `/api/v1/businesses/${businessA.businessId}/orders`,
