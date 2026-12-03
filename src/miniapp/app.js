@@ -1603,9 +1603,13 @@
       }
       root.append(panel);
     } else if (state.view === "profile") {
-      const profile = await api(base + "/profile");
+      const [profile, mediaConfig] = await Promise.all([
+        api(base + "/profile"),
+        api(base + "/media/config"),
+      ]);
       const panel = node("form", undefined, "panel");
       panel.dataset.create = "profile";
+      panel.dataset.currentLogoUrl = profile.logoUrl || "";
       panel.append(node("h2", "Business profile"));
       const fields = [
         ["name", "Business name", "text", profile.name, true],
@@ -1620,6 +1624,60 @@
         if(required) input.required=true;
         panel.append(caption,input);
       });
+
+      const logoSection = node("section", undefined, "product-photo-section business-logo-section");
+      logoSection.append(node("strong", "Store logo"));
+      logoSection.append(node("p", "Upload a square JPG, PNG or WebP logo. It appears beside your business name on the public store page · Up to 8 MB."));
+      const logoPreview = node("img");
+      logoPreview.className = "business-logo-preview";
+      logoPreview.alt = "Store logo preview";
+      logoPreview.hidden = !profile.logoUrl;
+      if (profile.logoUrl) logoPreview.src = profile.logoUrl;
+      const noLogo = node("div", "No store logo uploaded", "product-photo-empty");
+      noLogo.hidden = Boolean(profile.logoUrl);
+      logoSection.append(logoPreview, noLogo);
+      const logoLabel = node("label", mediaConfig.enabled ? "Choose logo from device" : "Logo upload not configured");
+      logoLabel.htmlFor = "profile-logo";
+      const logoInput = node("input");
+      logoInput.type = "file";
+      logoInput.id = "profile-logo";
+      logoInput.name = "logo";
+      logoInput.accept = (mediaConfig.acceptedTypes || ["image/jpeg", "image/png", "image/webp"]).join(",");
+      const canManageBranding = ["OWNER", "ADMIN"].includes(state.business.role);
+      logoInput.disabled = !mediaConfig.enabled || !canManageBranding;
+      logoSection.append(logoLabel, logoInput);
+      const logoStatus = node("p", mediaConfig.enabled
+        ? "Choose a clear, square logo so it looks good on phones and desktops."
+        : "Logo storage is not connected yet. An administrator must configure Cloudinary storage for this staging environment.");
+      logoStatus.className = "muted product-photo-status";
+      logoSection.append(logoStatus);
+      logoInput.addEventListener("change", () => {
+        const file = logoInput.files?.[0];
+        if (!file) return;
+        const allowed = mediaConfig.acceptedTypes || ["image/jpeg", "image/png", "image/webp"];
+        if (!allowed.includes(file.type) || file.size > mediaConfig.maxFileBytes || file.size < 1) {
+          logoInput.value = "";
+          logoStatus.textContent = "Choose a JPG, PNG or WebP image smaller than 8 MB.";
+          logoStatus.className = "muted product-photo-status error";
+          return;
+        }
+        logoPreview.src = URL.createObjectURL(file);
+        logoPreview.hidden = false;
+        noLogo.hidden = true;
+        logoStatus.textContent = file.name + " · " + (file.size / 1024 / 1024).toFixed(2) + " MB";
+        logoStatus.className = "muted product-photo-status";
+      });
+      if (profile.logoUrl) {
+        const removeLabel = node("label", "Remove current logo");
+        const removeLogo = node("input");
+        removeLogo.type = "checkbox";
+        removeLogo.name = "removeLogo";
+        removeLogo.id = "profile-remove-logo";
+        removeLabel.append(removeLogo);
+        logoSection.append(removeLabel);
+      }
+      panel.append(logoSection);
+
       const currencyLabel=node("label","Currency"); currencyLabel.htmlFor="profile-currency";
       const currency=node("select"); currency.id="profile-currency"; currency.name="currency";
       [["USD","USD"],["KHR","KHR"]].forEach(([value,label])=>{const option=node("option",label);option.value=value;option.selected=profile.currency===value;currency.append(option);});
@@ -1692,7 +1750,7 @@
     try {
       const values = new FormData(form);
       let payload = Object.fromEntries([...values.entries()]
-        .filter(([key, value]) => !["photo", "removeImage"].includes(key) && !(value instanceof File))
+        .filter(([key, value]) => !["photo", "removeImage", "logo", "removeLogo"].includes(key) && !(value instanceof File))
         .map(([key, value]) => [key, String(value).trim()])
         .filter(([, value]) => value !== ""));
       const id = encodeURIComponent(state.business.businessId);
@@ -1716,7 +1774,7 @@
           }
           const uploadResponse = await fetch("/api/v1/businesses/" + id + "/media/upload", {
             method: "POST",
-            headers: { Authorization: "tma " + state.initData, "Content-Type": photo.type },
+            headers: { Authorization: "tma " + state.initData, "Content-Type": photo.type, "X-SmartBiz-Media-Purpose": "catalog" },
             body: photo,
           });
           let uploadResult;
@@ -1781,6 +1839,36 @@
       } else if (form.dataset.create === "profile") {
         path = "profile";
         for (const key of ["phone","email","address"]) if (!(key in payload)) payload[key] = null;
+        let logoUrl = form.dataset.currentLogoUrl || null;
+        if (values.get("removeLogo") === "on") logoUrl = null;
+        const logoFile = values.get("logo");
+        if (logoFile && logoFile.size > 0) {
+          const allowedTypes = ["image/jpeg", "image/png", "image/webp"];
+          if (!allowedTypes.includes(logoFile.type) || logoFile.size > 8 * 1024 * 1024) {
+            throw new Error("Choose a JPG, PNG or WebP logo smaller than 8 MB.");
+          }
+          const uploadResponse = await fetch("/api/v1/businesses/" + id + "/media/upload", {
+            method: "POST",
+            headers: {
+              Authorization: "tma " + state.initData,
+              "Content-Type": logoFile.type,
+              "X-SmartBiz-Media-Purpose": "logo",
+            },
+            body: logoFile,
+          });
+          let uploadResult;
+          try { uploadResult = await uploadResponse.json(); }
+          catch { throw new Error("Logo upload failed. Please try again."); }
+          if (!uploadResponse.ok || !uploadResult?.imageUrl) {
+            throw new Error(uploadResult?.error || "Logo upload failed. Please try again.");
+          }
+          const uploadedUrl = new URL(uploadResult.imageUrl);
+          if (uploadedUrl.protocol !== "https:" || uploadedUrl.hostname !== "res.cloudinary.com") {
+            throw new Error("The logo storage returned an invalid URL.");
+          }
+          logoUrl = uploadedUrl.toString();
+        }
+        payload.logoUrl = logoUrl;
       } else if (form.dataset.create === "order") {
         path = "orders";
         const productIds = values.getAll("productId");

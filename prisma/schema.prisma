@@ -197,6 +197,7 @@ model Business {
   phone       String?
   email       String?
   address     String?
+  logoUrl     String?
   currency    String       @default("USD")
   timezone    String       @default("Asia/Phnom_Penh")
   isActive    Boolean      @default(true)

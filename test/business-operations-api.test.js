@@ -319,15 +319,26 @@ test("profile updates are owner/admin-only and server-scoped", async () => {
   prisma.business = { update: async ({ where, data }) => {
     assert.deepEqual(where, { id: "tenant-one" });
     assert.equal(data.name, "Updated Cafe");
+    assert.equal(data.logoUrl, "https://res.cloudinary.com/demo-cloud/image/upload/v1/smartbiz/tenant-one/branding/logo.png");
     return { id: "tenant-one", ...data };
   } };
   const app = createApiServer({ prisma, botToken: token });
   const updated = await app.inject({
     method: "PATCH", url: "/api/v1/businesses/tenant-one/profile", headers,
-    payload: { name: "Updated Cafe", currency: "KHR" },
+    payload: {
+      name: "Updated Cafe",
+      currency: "KHR",
+      logoUrl: "https://res.cloudinary.com/demo-cloud/image/upload/v1/smartbiz/tenant-one/branding/logo.png",
+    },
   });
   assert.equal(updated.statusCode, 200);
   assert.equal(updated.json().name, "Updated Cafe");
+  assert.equal(updated.json().logoUrl, "https://res.cloudinary.com/demo-cloud/image/upload/v1/smartbiz/tenant-one/branding/logo.png");
+  const invalidLogo = await app.inject({
+    method: "PATCH", url: "/api/v1/businesses/tenant-one/profile", headers,
+    payload: { logoUrl: "https://example.com/externally-hosted-logo.png" },
+  });
+  assert.equal(invalidLogo.statusCode, 400);
   await app.close();
 
   const staffApp = createApiServer({ prisma: basePrisma("STAFF"), botToken: token });
@@ -1656,7 +1667,7 @@ test("product image upload proxies the file to configured storage without exposi
     return {
       ok: true,
       json: async () => ({
-        secure_url: "https://res.cloudinary.com/demo-cloud/image/upload/v1/smartbiz/tenant-one/catalog/photo.png",
+        secure_url: "https://res.cloudinary.com/demo-cloud/image/upload/v1/" + capturedForm.get("folder") + "/photo.png",
       }),
     };
   };
@@ -1679,6 +1690,33 @@ test("product image upload proxies the file to configured storage without exposi
     assert.equal(capturedForm.get("api_key"), "public-key");
     assert.equal(capturedForm.get("folder"), "smartbiz/tenant-one/catalog");
     assert.equal(capturedForm.get("overwrite"), "false");
+
+    const logoResponse = await app.inject({
+      method: "POST",
+      url: "/api/v1/businesses/tenant-one/media/upload",
+      headers: { ...headers, "content-type": "image/png", "x-smartbiz-media-purpose": "logo" },
+      payload: Buffer.from("small-test-logo"),
+    });
+    assert.equal(logoResponse.statusCode, 201);
+    assert.equal(logoResponse.json().purpose, "logo");
+    assert.equal(logoResponse.json().imageUrl, "https://res.cloudinary.com/demo-cloud/image/upload/v1/smartbiz/tenant-one/branding/photo.png");
+    assert.equal(capturedForm.get("folder"), "smartbiz/tenant-one/branding");
+    assert.equal(capturedForm.get("file").name, "store-logo.png");
+
+    const managerApp = createApiServer({
+      prisma: basePrisma("MANAGER"),
+      botToken: token,
+      imageStorage: { cloudName: "demo-cloud", apiKey: "public-key", apiSecret: "private-secret" },
+    });
+    const managerDenied = await managerApp.inject({
+      method: "POST",
+      url: "/api/v1/businesses/tenant-one/media/upload",
+      headers: { ...headers, "content-type": "image/png", "x-smartbiz-media-purpose": "logo" },
+      payload: Buffer.from("small-test-logo"),
+    });
+    assert.equal(managerDenied.statusCode, 403);
+    assert.equal(managerDenied.json().error, "business_admin_required");
+    await managerApp.close();
   } finally {
     globalThis.fetch = originalFetch;
     await app.close();

@@ -150,6 +150,11 @@ test("serves Mini App client which sends Telegram initData in authorization head
   assert.ok(response.body.includes("Business profile"));
   assert.ok(response.body.includes("dashboard/summary"));
   assert.ok(response.body.includes("Save profile"));
+  assert.ok(response.body.includes("Store logo"));
+  assert.ok(response.body.includes("Choose logo from device"));
+  assert.ok(response.body.includes("Remove current logo"));
+  assert.ok(response.body.includes("X-SmartBiz-Media-Purpose"));
+  assert.ok(response.body.includes("business-logo-preview"));
   assert.ok(response.body.includes("Share your store"));
   assert.ok(response.body.includes("Store QR code"));
   assert.ok(response.body.includes("/s/"));
@@ -258,6 +263,7 @@ test("public store page renders active business catalog and hides inactive produ
       query = args;
       return {
         name: "Kerry Coffee",
+        logoUrl: "https://res.cloudinary.com/demo-cloud/image/upload/v1/smartbiz/tenant-one/branding/logo.png",
         type: "ONLINE_SELLER",
         phone: "+855 12 345 678",
         address: "Phnom Penh, Cambodia",
@@ -275,8 +281,11 @@ test("public store page renders active business catalog and hides inactive produ
   assert.equal(response.headers["cache-control"], "no-store");
   assert.equal(query.where.slug, "kerry-coffee-a1b2c3d4");
   assert.equal(query.where.isActive, true);
+  assert.equal(query.select.logoUrl, true);
   assert.deepEqual(query.select.products.where, { status: "ACTIVE" });
   assert.ok(response.body.includes("Kerry Coffee"));
+  assert.ok(response.body.includes("https://res.cloudinary.com/demo-cloud/image/upload/v1/smartbiz/tenant-one/branding/logo.png"));
+  assert.ok(response.body.includes('class="store-avatar" aria-hidden="true"><img'));
   assert.ok(response.body.includes("Iced Latte"));
   assert.ok(response.body.includes("USD 3.50"));
   assert.ok(response.body.includes("Phnom Penh, Cambodia"));
