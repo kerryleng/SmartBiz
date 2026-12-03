@@ -214,3 +214,55 @@ test("malformed entitlement shape and missing plan fail closed", async () => {
   assert.equal(missing.json().error, "plan_configuration_error");
   await app.close();
 });
+
+test("dashboard summary aggregates only the authenticated tenant", async () => {
+  const prisma = basePrisma();
+  prisma.product = { count: async ({ where }) => { assert.deepEqual(where, { businessId: "tenant-one", status: "ACTIVE" }); return 4; } };
+  prisma.customer = { count: async ({ where }) => { assert.deepEqual(where, { businessId: "tenant-one" }); return 12; } };
+  prisma.order = {
+    count: async ({ where }) => { assert.deepEqual(where, { businessId: "tenant-one" }); return 20; },
+    aggregate: async ({ where }) => {
+      assert.deepEqual(where, { businessId: "tenant-one", status: "COMPLETED" });
+      return { _sum: { total: "125.50" }, _count: { _all: 7 } };
+    },
+  };
+  prisma.inventoryItem = { findMany: async ({ where }) => {
+    assert.deepEqual(where, { businessId: "tenant-one" });
+    return [{ quantity: "2", lowStockAt: "5" }, { quantity: "10", lowStockAt: "5" }, { quantity: "1", lowStockAt: null }];
+  } };
+  const app = createApiServer({ prisma, botToken: token });
+  const response = await app.inject({
+    method: "GET", url: "/api/v1/businesses/tenant-one/dashboard/summary", headers,
+  });
+  assert.equal(response.statusCode, 200);
+  assert.deepEqual(response.json(), {
+    productCount: 4, customerCount: 12, orderCount: 20, inventoryCount: 3,
+    lowStockItems: 1, completedOrderCount: 7, completedSalesTotal: 125.5,
+  });
+  await app.close();
+});
+
+test("profile updates are owner/admin-only and server-scoped", async () => {
+  const prisma = basePrisma();
+  prisma.business = { update: async ({ where, data }) => {
+    assert.deepEqual(where, { id: "tenant-one" });
+    assert.equal(data.name, "Updated Cafe");
+    return { id: "tenant-one", ...data };
+  } };
+  const app = createApiServer({ prisma, botToken: token });
+  const updated = await app.inject({
+    method: "PATCH", url: "/api/v1/businesses/tenant-one/profile", headers,
+    payload: { name: "Updated Cafe", currency: "KHR" },
+  });
+  assert.equal(updated.statusCode, 200);
+  assert.equal(updated.json().name, "Updated Cafe");
+  await app.close();
+
+  const staffApp = createApiServer({ prisma: basePrisma("STAFF"), botToken: token });
+  const denied = await staffApp.inject({
+    method: "PATCH", url: "/api/v1/businesses/tenant-one/profile", headers,
+    payload: { name: "Unauthorized change" },
+  });
+  assert.equal(denied.statusCode, 403);
+  await staffApp.close();
+});
