@@ -1205,10 +1205,15 @@ test("Telegram campaign sends once to linked opted-in customers and skips revoke
   assert.equal(response.statusCode, 200, response.body);
   assert.equal(deliveryCreateData.audienceCount, 2);
   assert.equal(createdRecipients.length, 2);
-  assert.deepEqual(telegramCalls, [{
-    chatId: 111111111,
-    message: "Weekend offer\n\nVisit us this weekend!\n\nFree drink with lunch\n\n— Kerry Cafe",
-  }]);
+  assert.equal(telegramCalls.length, 1);
+  assert.equal(telegramCalls[0].chatId, 111111111);
+  assert.equal(telegramCalls[0].message, "Weekend offer\\n\\nVisit us this weekend!\\n\\nFree drink with lunch\\n\\n— Kerry Cafe");
+  const trackingButton = telegramCalls[0].extra.reply_markup.inline_keyboard[0][0];
+  assert.equal(trackingButton.text, "View this offer");
+  assert.match(trackingButton.url, /^https:\\/\\/smartbiz\\.example\\/c\\/[A-Za-z0-9_-]{32}$/);
+  assert.match(storedAttributions[0].tokenHash, /^[a-f0-9]{64}$/);
+  assert.equal(storedAttributions[0].token, undefined);
+  assert.ok(storedAttributions[0].sentAt instanceof Date);
   assert.equal(response.json().status, "PARTIAL");
   assert.equal(response.json().sentCount, 1);
   assert.equal(response.json().failedCount, 0);
