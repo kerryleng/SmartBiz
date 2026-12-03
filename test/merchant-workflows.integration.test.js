@@ -81,6 +81,61 @@ test("merchant onboarding and tenant workflows persist safely in PostgreSQL", as
     const businessB = otherOnboard.json();
     createdBusinessIds.push(businessB.businessId);
 
+    const checkout = await app.inject({
+      method: "POST",
+      url: "/api/v1/businesses/" + businessB.businessId + "/subscription/invoices",
+      headers: otherHeaders,
+      payload: { planCode: "PRO", billingInterval: "MONTHLY" },
+    });
+    assert.equal(checkout.statusCode, 201, checkout.body);
+    assert.equal(Number(checkout.json().amount), 5);
+    assert.equal(checkout.json().earlyAdopter, true);
+    const invoiceId = checkout.json().id;
+    const paymentReference = await app.inject({
+      method: "PUT",
+      url: "/api/v1/businesses/" + businessB.businessId + "/subscription/invoices/" + invoiceId + "/payment-reference",
+      headers: otherHeaders,
+      payload: { paymentReference: "TEST-BANK-REF-" + Date.now() },
+    });
+    assert.equal(paymentReference.statusCode, 200, paymentReference.body);
+    const savedInvoice = await prisma.subscriptionInvoice.findUnique({ where: { id: invoiceId } });
+    const incorrectVerification = await app.inject({
+      method: "POST",
+      url: "/api/v1/platform/subscription-invoices/" + invoiceId + "/verify",
+      headers: { "x-smartbiz-billing-admin-key": "integration-billing-secret" },
+      payload: { paymentReference: "WRONG-REFERENCE" },
+    });
+    assert.equal(incorrectVerification.statusCode, 409);
+    const stillFree = await prisma.subscription.findUnique({
+      where: { businessId: businessB.businessId }, include: { plan: true },
+    });
+    assert.equal(stillFree.plan.code, "FREE");
+    const verification = await app.inject({
+      method: "POST",
+      url: "/api/v1/platform/subscription-invoices/" + invoiceId + "/verify",
+      headers: { "x-smartbiz-billing-admin-key": "integration-billing-secret" },
+      payload: { paymentReference: savedInvoice.paymentReference },
+    });
+    assert.equal(verification.statusCode, 200, verification.body);
+    assert.equal(verification.json().status, "PAID");
+    const activatedSubscription = await prisma.subscription.findUnique({
+      where: { businessId: businessB.businessId }, include: { plan: true },
+    });
+    assert.equal(activatedSubscription.plan.code, "PRO");
+    assert.equal(activatedSubscription.earlyAdopter, true);
+    assert.equal(Number(activatedSubscription.priceAtSignup), 5);
+
+    const cancellation = await app.inject({
+      method: "POST", url: "/api/v1/businesses/" + businessB.businessId + "/subscription/cancel", headers: otherHeaders, payload: {},
+    });
+    assert.equal(cancellation.statusCode, 200);
+    assert.equal(cancellation.json().cancelAtPeriodEnd, true);
+    const resumed = await app.inject({
+      method: "POST", url: "/api/v1/businesses/" + businessB.businessId + "/subscription/resume", headers: otherHeaders, payload: {},
+    });
+    assert.equal(resumed.statusCode, 200);
+    assert.equal(resumed.json().cancelAtPeriodEnd, false);
+
     const freeCrmBlocked = await app.inject({
       method: "GET", url: "/api/v1/businesses/" + businessB.businessId + "/crm/summary", headers: otherHeaders,
     });
