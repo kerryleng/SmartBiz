@@ -468,11 +468,11 @@ test("merchant onboarding and tenant workflows persist safely in PostgreSQL", as
       method: "POST",
       url: `/api/v1/businesses/${businessA.businessId}/payments`,
       headers: ownerHeaders,
-      payload: { orderId: orderResponse.json().id, method: "CASH", amount: 5 },
+      payload: { orderId: orderResponse.json().id, method: "CASH", amount: 4.5 },
     });
     assert.equal(paymentResponse.statusCode, 201, paymentResponse.body);
     assert.equal(paymentResponse.json().status, "PENDING");
-    assert.equal(Number(paymentResponse.json().amount), 5);
+    assert.equal(Number(paymentResponse.json().amount), 4.5);
     assert.equal(paymentResponse.json().currency, "KHR");
     const paymentId = paymentResponse.json().id;
     const pendingPaymentHistory = await prisma.paymentStatusHistory.findMany({
