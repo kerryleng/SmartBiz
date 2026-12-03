@@ -265,10 +265,9 @@ export function createApiServer({ prisma, botToken, getTelegramStatus = () => "s
       const orderNumber = `SB-${Date.now().toString(36).toUpperCase()}-${randomUUID().slice(0, 5).toUpperCase()}`;
       return tx.order.create({
         data: {
-          // Tenant ownership and all referenced records were checked above.
-          // Persist the composite FK scalar values; PostgreSQL enforces that
-          // customer/product/order relationships remain within this business.
-          businessId: context.businessId,
+          // Use Prisma's checked relation inputs consistently. The composite
+          // tenant keys ensure every connected record belongs to this business.
+          business: { connect: { id: context.businessId } },
           customer: body.customerId
             ? { connect: { businessId_id: { businessId: context.businessId, id: body.customerId } } }
             : undefined,
