@@ -226,6 +226,23 @@ export function createApiServer({ prisma, botToken, getTelegramStatus = () => "s
     earlyAdopter: context.subscription.earlyAdopter,
   })));
 
+  app.get("/api/v1/businesses/:businessId/dashboard/summary", tenantRoute(roles.read, async ({ context }) => {
+    const businessId = context.businessId;
+    const [productCount, customerCount, orderCount, completedOrders, inventoryCount, lowStockItems] = await Promise.all([
+      prisma.product.count({ where: { businessId, status: "ACTIVE" } }),
+      prisma.customer.count({ where: { businessId } }),
+      prisma.order.count({ where: { businessId } }),
+      prisma.order.aggregate({ where: { businessId, status: "COMPLETED" }, _sum: { total: true }, _count: { _all: true } }),
+      prisma.inventoryItem.count({ where: { businessId } }),
+      prisma.inventoryItem.count({ where: { businessId, lowStockAt: { not: null }, quantity: { lte: prisma.inventoryItem.fields.lowStockAt } } }),
+    ]);
+    return {
+      productCount, customerCount, orderCount, inventoryCount, lowStockItems,
+      completedOrderCount: completedOrders._count._all,
+      completedSalesTotal: Number(completedOrders._sum.total ?? 0),
+    };
+  }));
+
   app.get("/api/v1/businesses/:businessId/profile", tenantRoute(roles.read, async ({ context }) => {
     return prisma.business.findFirst({
       where: { id: context.businessId },
