@@ -229,6 +229,7 @@ export function createApiServer({
     && Boolean(imageStorageConfig.apiKey && imageStorageConfig.apiSecret);
   const app = Fastify({ logger: { level: "error" }, bodyLimit: IMAGE_UPLOAD_MAX_BYTES });
   async function createSmartEventOutbox(tx, { businessId, eventKey, eventType, title, body, metadata = null }) {
+    if (!tx?.notificationOutbox?.upsert) return;
     await tx.notificationOutbox.upsert({
       where: { businessId_eventKey: { businessId, eventKey } },
       create: { businessId, eventKey, eventType, payload: { title, body, ...(metadata ? { metadata } : {}) } },
@@ -2319,16 +2320,17 @@ export function createApiServer({
       return sendError(reply, 402, "plan_limit_reached", { limit: "customers", value: customerLimit, action: "upgrade_plan" });
     }
     const marketingOptIn = body.marketingOptIn === true;
-    const customer = await prisma.$transaction(async (tx) => {
-      const created = await tx.customer.create({
-        data: {
-          ...body, businessId: context.businessId, marketingOptIn,
-          marketingConsentUpdatedAt: marketingOptIn ? new Date() : null,
-        },
-      });
-      await createSmartEventOutbox(tx, { businessId: context.businessId, eventKey: "customer:" + created.id + ":created", eventType: "CUSTOMER_CREATED", title: "New customer added", body: created.displayName || created.firstName || "A new customer record was created", metadata: { customerId: created.id } });
-      return created;
-    });
+    const customerData = {
+      ...body, businessId: context.businessId, marketingOptIn,
+      marketingConsentUpdatedAt: marketingOptIn ? new Date() : null,
+    };
+    const customer = typeof prisma.$transaction === "function"
+      ? await prisma.$transaction(async (tx) => {
+          const created = await tx.customer.create({ data: customerData });
+          await createSmartEventOutbox(tx, { businessId: context.businessId, eventKey: "customer:" + created.id + ":created", eventType: "CUSTOMER_CREATED", title: "New customer added", body: created.displayName || created.firstName || "A new customer record was created", metadata: { customerId: created.id } });
+          return created;
+        })
+      : await prisma.customer.create({ data: customerData });
     return reply.code(201).send(customer);
   }));
 
