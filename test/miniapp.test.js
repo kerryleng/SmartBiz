@@ -55,13 +55,13 @@ test("serves Telegram Mini App shell with security and cache headers", async () 
   assert.ok(response.headers["content-security-policy"].includes("https://telegram.org"));
   assert.ok(response.body.includes('id="onboarding-form"'));
   assert.ok(response.body.includes("telegram-web-app.js"));
-  assert.ok(response.body.includes('data-view="payments">Payments'));
-  assert.ok(response.body.includes('data-view="crm">CRM'));
-  assert.ok(response.body.includes('data-view="retention">Retention'));
-  assert.ok(response.body.includes('data-view="billing">Billing'));
-  assert.ok(response.body.includes('data-view="analytics">Analytics'));
-  assert.ok(response.body.includes('data-view="marketing">Marketing'));
-  assert.ok(response.body.includes('data-view="loyalty">Loyalty'));
+  assert.ok(response.body.includes('data-group="home"'));
+  assert.ok(response.body.includes('data-group="sales"'));
+  assert.ok(response.body.includes('data-group="catalog"'));
+  assert.ok(response.body.includes('data-group="customers"'));
+  assert.ok(response.body.includes('data-group="growth"'));
+  assert.ok(response.body.includes('id="section-nav"'));
+  assert.ok(response.body.includes('id="settings-nav"'));
   await app.close();
 });
 
@@ -71,6 +71,12 @@ test("serves Mini App client which sends Telegram initData in authorization head
   assert.equal(response.statusCode, 200);
   assert.ok(response.headers["content-type"].includes("javascript"));
   assert.ok(response.body.includes("Authorization: `tma ${state.initData}`"));
+  assert.ok(response.body.includes("navigationSections"));
+  assert.ok(response.body.includes("Needs your attention"));
+  assert.ok(response.body.includes("Payments to review"));
+  assert.ok(response.body.includes("Getting started"));
+  assert.ok(response.body.includes("Recent orders"));
+  assert.ok(response.body.includes("cumulative completed-order sales"));
   assert.ok(response.body.includes("/api/v1/onboarding"));
   assert.ok(response.body.includes("Add a product"));
   assert.ok(response.body.includes("Add a customer"));

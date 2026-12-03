@@ -20,9 +20,32 @@ button:disabled{opacity:.55}.primary{width:100%;margin-top:16px}.secondary{backg
 .workspace-card{display:flex;justify-content:space-between;align-items:center;gap:12px;text-align:left;width:100%;color:inherit;border:1px solid var(--tg-theme-hint-color,#ccd2da);background:var(--tg-theme-secondary-bg-color,#fff);margin:8px 0}
 .workspace-card strong,.workspace-card small{display:block}.workspace-card small{color:var(--tg-theme-hint-color,#687386);margin-top:4px}
 .topline{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:14px}
-nav{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:7px;margin:14px 0}
-nav button{padding:10px 5px;font-size:12px}
-nav button[aria-current="page"]{outline:2px solid var(--tg-theme-button-color,#2878d0)}
+#primary-nav{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:6px;margin:14px 0 8px}
+#primary-nav button{min-width:0;padding:10px 3px;font-size:11px;white-space:nowrap}
+#primary-nav button[aria-current="page"]{outline:2px solid var(--tg-theme-button-color,#2878d0)}
+#section-nav{display:flex;gap:8px;overflow-x:auto;scrollbar-width:thin;margin:0 0 14px;padding:0 0 5px}
+#section-nav[hidden]{display:none}
+#section-nav button{flex:0 0 auto;padding:8px 12px;font-size:12px}
+#section-nav button[aria-current="page"]{border-color:var(--tg-theme-button-color,#2878d0);color:var(--tg-theme-button-color,#2878d0)}
+.top-actions{display:flex;align-items:center;gap:7px}
+.top-actions button{padding:9px 10px;font-size:12px}
+#settings-nav[aria-current="page"]{outline:2px solid var(--tg-theme-button-color,#2878d0)}
+.home-kpis{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-bottom:14px}
+.home-hero h2{margin-bottom:6px}
+.home-hero p{margin:6px 0}
+.home-quick-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.home-task{display:flex;align-items:center;justify-content:space-between;gap:10px;width:100%;margin:0;padding:12px;text-align:left;background:var(--tg-theme-secondary-bg-color,#fff);color:var(--tg-theme-text-color,#17202a);border:1px solid var(--tg-theme-hint-color,#ccd2da)}
+.home-task span{display:block;min-width:0}
+.home-task small{display:block;margin-top:3px;color:var(--tg-theme-hint-color,#687386);font-size:11px;font-weight:500;line-height:1.35}
+.home-task b{font-size:13px}
+.home-task strong{font-size:13px;white-space:nowrap}
+.home-setup-item{display:flex;align-items:flex-start;gap:9px;padding:9px 0;border-bottom:1px solid var(--tg-theme-section-separator-color,#ddd)}
+.home-setup-item:last-child{border:0}
+.home-setup-item button{margin-left:auto;padding:7px 10px;font-size:11px;flex:0 0 auto}
+.home-setup-item .done-mark{color:#22965c;font-weight:800}
+.home-order-row{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;padding:11px 0;border-bottom:1px solid var(--tg-theme-section-separator-color,#ddd)}
+.home-order-row:last-child{border:0}
+.home-order-row small{display:block;color:var(--tg-theme-hint-color,#687386);margin-top:4px}
 .stats{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.stat{margin:0;padding:14px}.stat b{display:block;font-size:23px}.stat span{font-size:12px;color:var(--tg-theme-hint-color,#687386)}
 .item{padding:12px 0;border-bottom:1px solid var(--tg-theme-section-separator-color,#ddd)}.item:last-child{border:0}
 .item strong{display:block}.item small{color:var(--tg-theme-hint-color,#687386)}
@@ -89,15 +112,23 @@ input[type="checkbox"]{width:auto;min-width:20px;min-height:20px;vertical-align:
 <section id="workspace-picker" class="panel hidden"><h2>Select a business</h2><div id="workspace-list"></div><button id="new-workspace" class="secondary primary">+ Create another business</button></section>
 <section id="onboarding" class="panel hidden"><div class="topline"><h2>Create your workspace</h2><button id="back-picker" class="secondary">Back</button></div>
 <form id="onboarding-form">
+<p class="muted">Start with the basics. You can add products, customers and staff after creating your workspace.</p>
 <label for="business-name">Business name</label><input id="business-name" name="name" maxlength="160" required placeholder="e.g. Kerry Coffee">
 <label for="business-type">Business type</label><select id="business-type" name="type"><option value="RESTAURANT">Restaurant or cafe</option><option value="ONLINE_SELLER">Online seller</option><option value="CLINIC">Healthcare clinic</option><option value="OTHER">Other business</option></select>
 <label for="business-phone">Phone (optional)</label><input id="business-phone" name="phone" maxlength="40" type="tel" placeholder="+855">
 <label for="business-currency">Default currency</label><select id="business-currency" name="currency"><option value="USD">USD — US Dollar</option><option value="KHR">KHR — Cambodian Riel</option></select>
 <button id="submit-button" class="primary" type="submit">Create free workspace</button><p id="message" role="status" aria-live="polite"></p></form></section>
 <section id="dashboard" class="hidden">
-<div class="panel"><div class="topline"><div><div class="muted">CURRENT BUSINESS</div><h2 id="business-name-heading">Workspace</h2><div id="business-meta" class="muted"></div></div><button id="switch-workspace" class="secondary">Switch</button></div>
+<div class="panel"><div class="topline"><div><div class="muted">CURRENT BUSINESS</div><h2 id="business-name-heading">Workspace</h2><div id="business-meta" class="muted"></div></div><div class="top-actions"><button id="settings-nav" class="secondary" type="button">Settings</button><button id="switch-workspace" class="secondary" type="button">Switch</button></div></div>
 <div id="subscription-line" class="muted"></div></div>
-<nav aria-label="Business sections"><button data-view="overview" aria-current="page">Overview</button><button data-view="analytics">Analytics</button><button data-view="products">Products</button><button data-view="customers">Customers</button><button data-view="crm">CRM</button><button data-view="retention">Retention</button><button data-view="marketing">Marketing</button><button data-view="loyalty">Loyalty</button><button data-view="orders">Orders</button><button data-view="payments">Payments</button><button data-view="inventory">Inventory</button><button data-view="billing">Billing</button><button data-view="profile">Profile</button></nav>
+<nav id="primary-nav" aria-label="Main business areas">
+<button data-group="home" aria-current="page" type="button">Home</button>
+<button data-group="sales" type="button">Sales</button>
+<button data-group="catalog" type="button">Catalog</button>
+<button data-group="customers" type="button">Customers</button>
+<button data-group="growth" type="button">Growth</button>
+</nav>
+<nav id="section-nav" aria-label="Section navigation" hidden></nav>
 <div id="view-content"></div><p id="dashboard-message" role="status" aria-live="polite"></p>
 </section>
 <p class="muted">SmartBiz verifies your Telegram identity. Workspace access is based on active membership and role.</p>

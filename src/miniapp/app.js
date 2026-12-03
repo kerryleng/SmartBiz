@@ -3,6 +3,17 @@
   const $ = (id) => document.getElementById(id);
   const state = { initData: webApp?.initData || "", businesses: [], business: null, view: "overview" };
   const sections = ["loading", "workspace-picker", "onboarding", "dashboard"];
+  const navigationSections = {
+    home: [{ view: "overview", label: "Overview" }],
+    sales: [{ view: "orders", label: "Orders" }, { view: "payments", label: "Payments" }],
+    catalog: [{ view: "products", label: "Products" }, { view: "inventory", label: "Inventory" }],
+    customers: [{ view: "customers", label: "Customer list" }, { view: "crm", label: "Segments & activity" }, { view: "loyalty", label: "Loyalty" }],
+    growth: [{ view: "marketing", label: "Campaigns" }, { view: "retention", label: "Retention" }, { view: "analytics", label: "Analytics" }],
+    settings: [{ view: "billing", label: "Billing & plans" }, { view: "profile", label: "Business profile" }],
+  };
+  const defaultViews = { home: "overview", sales: "orders", catalog: "products", customers: "customers", growth: "marketing", settings: "billing" };
+  const viewGroups = Object.fromEntries(Object.entries(navigationSections).flatMap(([group, items]) =>
+    items.map((item) => [item.view, group])));
   if (webApp) { webApp.ready(); webApp.expand(); }
 
   function show(id) { sections.forEach((key) => $(key).classList.toggle("hidden", key !== id)); }
@@ -24,10 +35,27 @@
     if (!response.ok) throw new Error(result?.error || `Request failed (${response.status}).`);
     return result;
   }
+  function renderNavigation(group, view) {
+    document.querySelectorAll("#primary-nav [data-group]").forEach((button) =>
+      button.setAttribute("aria-current", button.dataset.group === group ? "page" : "false"));
+    $("settings-nav").setAttribute("aria-current", group === "settings" ? "page" : "false");
+    const sectionNav = $("section-nav");
+    sectionNav.replaceChildren();
+    const items = navigationSections[group] || navigationSections.home;
+    sectionNav.hidden = items.length <= 1;
+    items.forEach((item) => {
+      const button = node("button", item.label, "secondary");
+      button.type = "button";
+      button.setAttribute("aria-current", item.view === view ? "page" : "false");
+      button.addEventListener("click", () => setView(item.view));
+      sectionNav.append(button);
+    });
+  }
   function setView(view) {
     state.view = view;
-    document.querySelectorAll("nav button").forEach((button) =>
-      button.setAttribute("aria-current", button.dataset.view === view ? "page" : "false"));
+    const group = viewGroups[view] || "home";
+    state.navGroup = group;
+    renderNavigation(group, view);
     renderView().catch((error) => message(error.message, "error"));
   }
   function listPanel(title, records, primary, secondary) {
@@ -48,6 +76,7 @@
     const businesses = await api("/api/v1/me/businesses");
     state.businesses = businesses;
     if (!businesses.length) { show("onboarding"); return; }
+    if (businesses.length === 1) { await openBusiness(businesses[0]); return; }
     const list = $("workspace-list");
     list.replaceChildren();
     businesses.forEach((business) => {
@@ -79,18 +108,118 @@
     const id = encodeURIComponent(state.business.businessId);
     const base = `/api/v1/businesses/${id}`;
     if (state.view === "overview") {
-      const [summary, profile] = await Promise.all([api(base + "/dashboard/summary"), api(base + "/profile")]);
-      const stats = node("div", undefined, "stats");
-      [[summary.productCount, "Active products"], [summary.customerCount, "Customers"],
-        [summary.orderCount, "Orders"], [summary.inventoryCount, "Inventory items"],
-        [summary.completedOrderCount, "Completed orders"],
-        [`${state.business.currency} ${Number(summary.completedSalesTotal).toFixed(2)}`, "Completed sales"],
-        [summary.lowStockItems, "Low-stock items"]]
-        .forEach(([value, label]) => { const card = node("div", undefined, "stat"); card.append(node("b", value), node("span", label)); stats.append(card); });
+      const [summary, profile, orders, payments, inventory] = await Promise.all([
+        api(base + "/dashboard/summary"), api(base + "/profile"), api(base + "/orders"),
+        api(base + "/payments"), api(base + "/inventory"),
+      ]);
+      const money = (value) => `${state.business.currency} ${Number(value || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+      const openOrders = orders.filter((order) => !["COMPLETED", "CANCELED"].includes(order.status));
+      const paymentsToReview = payments.filter((payment) => ["PENDING", "VERIFYING"].includes(payment.status));
+      const lowStock = inventory.filter((item) => item.lowStock).length || summary.lowStockItems;
+
+      const hero = node("section", undefined, "panel home-hero");
+      hero.append(node("div", "BUSINESS SNAPSHOT", "muted"));
+      hero.append(node("h2", `${profile.name} at a glance`));
+      hero.append(node("p", "See what needs attention and take care of today's business tasks."));
+      hero.append(node("p", "Sales shown here are cumulative completed-order sales, not today's sales.", "muted"));
+      root.append(hero);
+
+      const stats = node("div", undefined, "home-kpis");
+      [
+        [money(summary.completedSalesTotal), "Recorded sales · all time"],
+        [openOrders.length, "Open orders"],
+        [paymentsToReview.length, "Payments to review"],
+        [lowStock, "Low-stock products"],
+      ].forEach(([value, label]) => {
+        const card = node("div", undefined, "stat");
+        card.append(node("b", value), node("span", label));
+        stats.append(card);
+      });
       root.append(stats);
-      const welcome = node("section", undefined, "panel");
-      welcome.append(node("h2", `Welcome to ${profile.name}`), node("p", "Sales total includes completed orders only. Inventory alerts use each item's configured low-stock threshold."));
-      root.append(welcome);
+
+      const actionsPanel = node("section", undefined, "panel");
+      actionsPanel.append(node("h2", "Needs your attention"));
+      const attention = [
+        { count: openOrders.length, title: "Orders need processing", detail: "Review orders that are not completed or canceled.", view: "orders" },
+        { count: paymentsToReview.length, title: "Payments need review", detail: "Confirm funds received or investigate pending records.", view: "payments" },
+        { count: lowStock, title: "Products need restocking", detail: "Review items at or below their low-stock threshold.", view: "inventory" },
+      ].filter((item) => item.count > 0);
+      if (!attention.length) actionsPanel.append(node("p", "No urgent items are currently flagged. Your business is up to date."));
+      const attentionGrid = node("div", "home-quick-grid");
+      attention.forEach((item) => {
+        const button = node("button", undefined, "home-task");
+        button.type = "button";
+        const copy = node("span");
+        copy.append(node("b", item.title), node("small", item.detail));
+        button.append(copy, node("strong", item.count));
+        button.addEventListener("click", () => setView(item.view));
+        attentionGrid.append(button);
+      });
+      if (attention.length) actionsPanel.append(attentionGrid);
+      root.append(actionsPanel);
+
+      const quickPanel = node("section", undefined, "panel");
+      quickPanel.append(node("h2", "Quick actions"));
+      const quickGrid = node("div", undefined, "home-quick-grid");
+      [
+        ["Create order", "Start a new sale", "orders"],
+        ["Record payment", "Record money received", "payments"],
+        ["Add product", "Update your catalog", "products"],
+        ["Add customer", "Build your customer list", "customers"],
+      ].forEach(([title, detail, view]) => {
+        const button = node("button", undefined, "home-task");
+        button.type = "button";
+        const copy = node("span");
+        copy.append(node("b", title), node("small", detail));
+        button.append(copy, node("span", "›"));
+        button.addEventListener("click", () => setView(view));
+        quickGrid.append(button);
+      });
+      quickPanel.append(quickGrid);
+      root.append(quickPanel);
+
+      const setupTasks = [
+        { done: summary.productCount > 0, title: "Add your first product or service", view: "products" },
+        { done: summary.customerCount > 0, title: "Add a customer record", view: "customers", optional: true },
+        { done: summary.orderCount > 0, title: "Record your first order", view: "orders" },
+        { done: payments.length > 0, title: "Record your first payment", view: "payments" },
+      ];
+      const requiredTasks = setupTasks.filter((task) => !task.optional);
+      const completedTasks = requiredTasks.filter((task) => task.done).length;
+      if (completedTasks < requiredTasks.length) {
+        const setup = node("section", undefined, "panel");
+        setup.append(node("h2", "Getting started"));
+        setup.append(node("p", `${completedTasks} of ${requiredTasks.length} essential setup steps completed. Customer records are recommended but optional.`));
+        setupTasks.forEach((task) => {
+          const row = node("div", undefined, "home-setup-item");
+          row.append(node("span", task.done ? "✓" : "○", task.done ? "done-mark" : "muted"));
+          row.append(node("span", task.title + (task.optional ? " · recommended" : "")));
+          if (!task.done) {
+            const button = node("button", "Open", "secondary");
+            button.type = "button";
+            button.addEventListener("click", () => setView(task.view));
+            row.append(button);
+          }
+          setup.append(row);
+        });
+        root.append(setup);
+      }
+
+      const recentPanel = node("section", undefined, "panel");
+      recentPanel.append(node("h2", "Recent orders"));
+      if (!orders.length) {
+        recentPanel.append(node("p", "Your recent orders will appear here after you create the first order."));
+      } else {
+        orders.slice(0, 5).forEach((order) => {
+          const row = node("div", undefined, "home-order-row");
+          const details = node("div");
+          details.append(node("strong", order.orderNumber || "Order"));
+          details.append(node("small", `${(order.status || "").replaceAll("_", " ")} · ${new Date(order.createdAt).toLocaleDateString()}`));
+          row.append(details, node("strong", money(order.total)));
+          recentPanel.append(row);
+        });
+      }
+      root.append(recentPanel);
     } else if (state.view === "analytics") {
       const controls = node("section", undefined, "panel analytics-controls");
       const title = node("h2", "Revenue & retention analytics");
@@ -1391,7 +1520,9 @@
   $("new-workspace").addEventListener("click", () => show("onboarding"));
   $("back-picker").addEventListener("click", () => state.business ? show("dashboard") : show("workspace-picker"));
   $("switch-workspace").addEventListener("click", loadBusinesses);
-  document.querySelectorAll("nav button").forEach((button) => button.addEventListener("click", () => setView(button.dataset.view)));
+  document.querySelectorAll("#primary-nav [data-group]").forEach((button) => button.addEventListener("click", () =>
+    setView(defaultViews[button.dataset.group] || "overview")));
+  $("settings-nav").addEventListener("click", () => setView("billing"));
 
   if (!state.initData) {
     show("loading");
