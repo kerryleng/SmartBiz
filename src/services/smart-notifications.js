@@ -5,7 +5,10 @@ function isQuietNow(start, end, now = new Date(), timeZone = "Asia/Phnom_Penh") 
   const [sh, sm] = start.split(":").map(Number);
   const [eh, em] = end.split(":").map(Number);
   if (![sh, sm, eh, em].every(Number.isFinite)) return false;
-  const parts = new Intl.DateTimeFormat("en-GB", { timeZone, hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(now);\n  const hour = Number(parts.find((part) => part.type === "hour")?.value);\n  const minutePart = Number(parts.find((part) => part.type === "minute")?.value);\n  const minute = hour * 60 + minutePart;
+  const parts = new Intl.DateTimeFormat("en-GB", { timeZone, hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(now);
+  const hour = Number(parts.find((part) => part.type === "hour")?.value);
+  const minutePart = Number(parts.find((part) => part.type === "minute")?.value);
+  const minute = hour * 60 + minutePart;
   const from = sh * 60 + sm;
   const to = eh * 60 + em;
   return from === to ? true : from < to ? minute >= from && minute < to : minute >= from || minute < to;
