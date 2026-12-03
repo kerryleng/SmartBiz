@@ -71,9 +71,26 @@ export function createCustomerRetentionRunner({
 
       const automation = await prisma.customerRetentionAutomation.findFirst({
         where: { id: automationId, businessId, enabled: true },
-        include: { business: { select: { id: true, name: true, currency: true } } },
+        include: { business: {
+          select: {
+            id: true, name: true, currency: true, isActive: true,
+            subscription: { select: { status: true, currentPeriodEnd: true } },
+          },
+        } },
       });
       if (!automation) return { status: "DISABLED" };
+
+      const subscription = automation.business.subscription;
+      const periodExpired = subscription?.currentPeriodEnd
+        && new Date(subscription.currentPeriodEnd).getTime() <= now.getTime();
+      if (!automation.business.isActive || !subscription
+        || !["ACTIVE", "TRIALING"].includes(subscription.status) || periodExpired) {
+        await prisma.customerRetentionAutomation.updateMany({
+          where: { id: automationId, businessId },
+          data: { lastRunStatus: "FAILED" },
+        });
+        return { status: "SUBSCRIPTION_INACTIVE" };
+      }
 
       run = await prisma.customerRetentionRun.create({
         data: { businessId, automationId, status: "RUNNING", startedAt: now },
@@ -207,6 +224,17 @@ export function createCustomerRetentionRunner({
       });
       for (const [index, recipient] of pending.entries()) {
         if (index > 0) await new Promise((resolve) => setTimeout(resolve, 45));
+        const stillEnabled = await prisma.customerRetentionAutomation.findFirst({
+          where: { id: automationId, businessId, enabled: true },
+          select: { id: true },
+        });
+        if (!stillEnabled) {
+          await prisma.campaignDeliveryRecipient.updateMany({
+            where: { id: recipient.id, businessId, status: "PENDING" },
+            data: { status: "SKIPPED", lastError: "retention_automation_disabled" },
+          });
+          continue;
+        }
         const currentCustomer = await prisma.customer.findFirst({
           where: {
             id: recipient.customerId,
