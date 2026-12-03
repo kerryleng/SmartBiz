@@ -1,4 +1,5 @@
 import Fastify from "fastify";
+import { readFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { verifyTelegramInitData, TelegramAuthError } from "../auth/telegram-init-data.js";
@@ -85,6 +86,22 @@ export function createApiServer({ prisma, botToken, getTelegramStatus = () => "s
       }
     };
   }
+
+  // Telegram Mini App static shell. Telegram initData is sent only in the
+  // Authorization header; the client never supplies a trusted user identity.
+  app.get("/app", async (_request, reply) => {
+    const html = await readFile(new URL("../miniapp/index.html", import.meta.url), "utf8");
+    return reply
+      .header("Cache-Control", "no-store")
+      .header("Content-Security-Policy", "default-src 'self'; script-src 'self' https://telegram.org; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data: https:")
+      .type("text/html; charset=utf-8")
+      .send(html);
+  });
+
+  app.get("/app.js", async (_request, reply) => {
+    const javascript = await readFile(new URL("../miniapp/app.js", import.meta.url), "utf8");
+    return reply.header("Cache-Control", "no-store").type("application/javascript; charset=utf-8").send(javascript);
+  });
 
   app.get("/health", async () => ({
     status: "ok", service: "SmartBiz", telegram: getTelegramStatus(), api: "running",
