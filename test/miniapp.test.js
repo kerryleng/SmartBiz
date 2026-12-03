@@ -78,7 +78,8 @@ test("serves Mini App client which sends Telegram initData in authorization head
   assert.ok(response.body.includes("Recent orders"));
   assert.ok(response.body.includes("cumulative completed-order sales"));
   assert.ok(response.body.includes("/api/v1/onboarding"));
-  assert.ok(response.body.includes("Add a product"));
+  assert.ok(response.body.includes("Add menu item"));
+  assert.ok(response.body.includes("categorySelect.name = \"categoryId\""));
   assert.ok(response.body.includes("Add a customer"));
   assert.ok(response.body.includes("/crm/summary"));
   assert.ok(response.body.includes("/crm/customers?"));

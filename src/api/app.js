@@ -453,7 +453,7 @@ export function createApiServer({
     return headers.code(200).type("text/html; charset=utf-8").send(html);
   });
 
-  // Public merchant storefront. Only active businesses and active products are visible.
+  // Public storefront presentation changes by business type while using the same tenant-safe catalog.
   app.get("/s/:slug", async (request, reply) => {
     const slug = parse(z.string().min(1).max(80).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/), request.params.slug);
     const headers = reply
@@ -475,66 +475,165 @@ export function createApiServer({
         name: true, type: true, phone: true, address: true, currency: true,
         products: {
           where: { status: "ACTIVE" },
-          orderBy: { createdAt: "desc" },
+          orderBy: [{ category: { sortOrder: "asc" } }, { createdAt: "desc" }],
           select: {
             name: true, description: true, price: true, imageUrl: true,
-            category: { select: { name: true } },
+            category: { select: { id: true, name: true, sortOrder: true } },
           },
         },
       },
     });
     if (!business) return notFound();
 
+    const type = business.type || "OTHER";
+    const presentation = {
+      RESTAURANT: {
+        eyebrow: "FRESHLY PREPARED",
+        title: "Our Menu",
+        intro: "Explore our menu and discover something you'll love.",
+        catalogLabel: "Menu",
+        categoryLabel: "Browse menu",
+        contactLabel: "Call to order",
+        cardMode: "menu",
+        emptyTitle: "Our menu is being prepared",
+        emptyText: "Please contact us for today's menu and availability.",
+      },
+      ONLINE_SELLER: {
+        eyebrow: "OFFICIAL ONLINE STORE",
+        title: "Shop our products",
+        intro: "Discover our collection and find something you'll love.",
+        catalogLabel: "Products",
+        categoryLabel: "Shop by category",
+        contactLabel: "Contact seller",
+        cardMode: "product",
+        emptyTitle: "Our collection is coming soon",
+        emptyText: "Please contact the seller for current products and availability.",
+      },
+      CLINIC: {
+        eyebrow: "CARE & WELLNESS",
+        title: "Our Services",
+        intro: "Explore our services and contact our team to arrange an appointment.",
+        catalogLabel: "Services",
+        categoryLabel: "Browse services",
+        contactLabel: "Call to book",
+        cardMode: "service",
+        emptyTitle: "Our services are being updated",
+        emptyText: "Please contact our team to discuss your needs and appointment.",
+      },
+      OTHER: {
+        eyebrow: "BUSINESS CATALOG",
+        title: "Explore our offerings",
+        intro: "Discover the products and services available from our business.",
+        catalogLabel: "Catalog",
+        categoryLabel: "Browse categories",
+        contactLabel: "Contact business",
+        cardMode: "product",
+        emptyTitle: "Our catalog is being prepared",
+        emptyText: "Please contact us for current products and services.",
+      },
+    }[type] || {
+      eyebrow: "BUSINESS CATALOG",
+      title: "Explore our offerings",
+      intro: "Discover the products and services available from our business.",
+      catalogLabel: "Catalog",
+      categoryLabel: "Browse categories",
+      contactLabel: "Contact business",
+      cardMode: "product",
+      emptyTitle: "Our catalog is being prepared",
+      emptyText: "Please contact us for current products and services.",
+    };
+
     const businessName = escapeHtml(business.name);
-    const typeLabel = escapeHtml(String(business.type || "BUSINESS").replaceAll("_", " ").toLowerCase());
+    const typeLabel = escapeHtml(String(type).replaceAll("_", " ").toLowerCase());
     const safePhone = String(business.phone || "").replace(/[^0-9+]/g, "").slice(0, 24);
     const phoneLink = safePhone
-      ? '<a class="contact" href="tel:' + escapeHtml(safePhone) + '">Call ' + escapeHtml(business.phone) + "</a>"
+      ? '<a class="button button-primary" href="tel:' + escapeHtml(safePhone) + '">' + escapeHtml(presentation.contactLabel) + '</a>'
       : "";
+    const joinLink = '<a class="button button-outline" href="/join/' + encodeURIComponent(slug) + '">Join loyalty</a>';
     const address = business.address
-      ? '<p class="address">' + escapeHtml(business.address) + "</p>"
+      ? '<span class="detail-item"><span class="detail-icon">⌖</span>' + escapeHtml(business.address) + '</span>'
       : "";
-    const cards = (business.products || []).map((product) => {
-      const imageUrl = (() => {
-        try {
-          const parsed = new URL(product.imageUrl);
-          return parsed.protocol === "https:" ? parsed.toString() : null;
-        } catch { return null; }
-      })();
+
+    const groups = new Map();
+    for (const product of business.products || []) {
+      const key = product.category?.id || (product.category?.name ? "name:" + product.category.name : "__uncategorized__");
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(product);
+    }
+    const categoryAnchor = (key) => "category-" + String(key).toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-|-$/g, "").slice(0, 64);
+    const categoryInfo = [...groups.entries()].map(([key, items]) => ({
+      key,
+      title: items[0].category?.name || (key === "__uncategorized__" ? "More items" : "Other"),
+      anchor: categoryAnchor(key),
+      items,
+    }));
+    const categoryNav = categoryInfo.length
+      ? '<nav class="category-nav" aria-label="' + escapeHtml(presentation.categoryLabel) + '"><span class="category-nav-label">' +
+        escapeHtml(presentation.categoryLabel) + '</span>' +
+        categoryInfo.map((group) => '<a href="#' + escapeHtml(group.anchor) + '">' + escapeHtml(group.title) + '</a>').join("") +
+        '</nav>'
+      : "";
+
+    const productCards = (items) => items.map((product) => {
+      let imageUrl = null;
+      try {
+        const parsed = new URL(product.imageUrl);
+        if (parsed.protocol === "https:") imageUrl = parsed.toString();
+      } catch {}
       const image = imageUrl
         ? '<img src="' + escapeHtml(imageUrl) + '" alt="' + escapeHtml(product.name) + '" loading="lazy">'
-        : "";
+        : '<div class="photo-placeholder" aria-label="Product photo not available"><span>' + escapeHtml(String(product.name || "Item").trim().slice(0, 1).toUpperCase()) + '</span></div>';
       const description = product.description
-        ? "<p>" + escapeHtml(product.description) + "</p>"
-        : "";
-      const category = product.category?.name
-        ? '<span class="category">' + escapeHtml(product.category.name) + "</span>"
+        ? '<p class="item-description">' + escapeHtml(product.description) + '</p>'
         : "";
       const price = escapeHtml(business.currency || "USD") + " " +
         Number(product.price || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-      return '<article class="product">' + image + '<div class="product-copy">' +
-        category + "<h3>" + escapeHtml(product.name) + "</h3>" + description +
-        "<strong>" + price + "</strong></div></article>";
+      const name = escapeHtml(product.name);
+      return '<article class="catalog-card ' + presentation.cardMode + '-card"><div class="catalog-photo">' + image + '</div>' +
+        '<div class="catalog-copy"><h4>' + name + '</h4>' + description +
+        '<strong class="item-price">' + price + '</strong></div></article>';
     }).join("");
-    const products = cards || '<div class="empty"><h3>We are preparing our catalog</h3><p>Please contact the store for current products and services.</p></div>';
-    const joinLink = '<a class="contact membership" href="/join/' + encodeURIComponent(slug) + '">Join with Telegram</a>';
-    return headers.code(200).type("text/html; charset=utf-8").send(
-      '<!doctype html><html lang="en"><head><meta charset="utf-8">' +
-      '<meta name="viewport" content="width=device-width,initial-scale=1">' +
-      '<meta name="theme-color" content="#14233b"><title>' + businessName + " · SmartBiz Store</title>" +
-      "<style>*{box-sizing:border-box}body{margin:0;background:#f4f6fa;color:#172033;font:16px/1.5 system-ui,-apple-system,'Segoe UI',sans-serif}" +
-      "main{width:min(100% - 28px,920px);margin:0 auto;padding:30px 0 48px}.hero,.catalog{background:#fff;border-radius:20px;padding:24px;margin-bottom:18px;box-shadow:0 8px 30px #1720330b}" +
-      ".brand{font-size:11px;font-weight:850;letter-spacing:.16em;color:#2878d0}.type{font-size:12px;text-transform:capitalize;color:#64748b;margin:16px 0 2px}" +
-      "h1{font-size:clamp(28px,6vw,42px);line-height:1.12;margin:4px 0 10px}h2{font-size:21px;margin:0 0 18px}h3{font-size:17px;margin:7px 0}" +
-      ".address{color:#64748b;margin:5px 0}.contact{display:inline-block;margin-top:12px;padding:10px 14px;background:#2878d0;color:#fff;text-decoration:none;border-radius:10px;font-weight:700}.membership{background:#14233b;margin-left:8px}" +
-      ".grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px}.product{overflow:hidden;border:1px solid #e5eaf1;border-radius:14px;background:#fff}" +
-      ".product img{display:block;width:100%;height:180px;object-fit:cover;background:#f4f6fa}.product-copy{padding:14px}.product-copy p{font-size:13px;color:#64748b;white-space:pre-wrap;overflow-wrap:anywhere}" +
-      ".product-copy strong{display:block;margin-top:12px}.category{font-size:10px;text-transform:uppercase;letter-spacing:.09em;color:#2878d0;font-weight:800}" +
-      ".empty{padding:24px;background:#f7f9fc;border-radius:12px;color:#64748b}footer{text-align:center;color:#94a3b8;font-size:12px;padding:14px}</style></head>" +
-      '<body><main><header class="hero"><div class="brand">SMARTBIZ STORE</div><p class="type">' + typeLabel + "</p>" +
-      "<h1>" + businessName + "</h1>" + address + phoneLink + joinLink + '</header><section class="catalog"><h2>Products &amp; services</h2><div class="grid">' +
-      products + '</div></section><footer>Store information provided by the business · Powered by SmartBiz</footer></main></body></html>'
-    );
+
+    const categorySections = categoryInfo.map((group) => {
+      return '<section class="category-section" id="' + escapeHtml(group.anchor) + '">' +
+        '<div class="section-heading"><div><span class="section-kicker">' + escapeHtml(presentation.catalogLabel) + '</span>' +
+        '<h3>' + escapeHtml(group.title) + '</h3></div><span class="item-count">' + group.items.length + ' ' +
+        (group.items.length === 1 ? "item" : "items") + '</span></div>' +
+        '<div class="catalog-grid ' + presentation.cardMode + '-grid">' + productCards(group.items) + '</div></section>';
+    }).join("");
+
+    const catalogContent = categoryInfo.length
+      ? categorySections
+      : '<div class="empty-state"><div class="empty-icon">✦</div><h3>' + escapeHtml(presentation.emptyTitle) + '</h3><p>' +
+        escapeHtml(presentation.emptyText) + '</p>' + (phoneLink ? '<div class="empty-action">' + phoneLink + '</div>' : '') + '</div>';
+
+    const firstLetter = escapeHtml(String(business.name || "S").trim().slice(0, 1).toUpperCase() || "S");
+    const html = '<!doctype html><html lang="en"><head><meta charset="utf-8">' +
+      '<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">' +
+      '<meta name="theme-color" content="#14243b"><meta name="robots" content="index,follow">' +
+      '<meta name="description" content="' + escapeHtml(presentation.intro + " " + business.name) + '">' +
+      '<meta property="og:title" content="' + businessName + ' · SmartBiz">' +
+      '<meta property="og:description" content="' + escapeHtml(presentation.intro) + '">' +
+      '<title>' + businessName + ' · ' + escapeHtml(presentation.catalogLabel) + '</title>' +
+      '<style>' +
+      '*{box-sizing:border-box}html{scroll-behavior:smooth;scroll-padding-top:88px}body{margin:0;background:#f5f6f8;color:#182435;font:15px/1.55 Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;-webkit-font-smoothing:antialiased}' +
+      'a{color:inherit}.page-shell{width:min(100% - 32px,1080px);margin:0 auto;padding:18px 0 42px}.topbar{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:5px 0 16px}.wordmark{font-size:12px;font-weight:900;letter-spacing:.16em;color:#536276}.topbar-tag{font-size:11px;color:#8390a0}' +
+      '.store-hero{position:relative;overflow:hidden;border-radius:25px;padding:clamp(24px,5vw,48px);background:radial-gradient(circle at 85% 18%,#516d8b 0,transparent 36%),linear-gradient(125deg,#14243b,#263e59 62%,#405a74);color:#fff;box-shadow:0 20px 50px rgba(25,42,64,.13)}.store-hero:after{content:"";position:absolute;width:270px;height:270px;border:1px solid rgba(255,255,255,.12);border-radius:50%;right:-88px;bottom:-164px;box-shadow:0 0 0 28px rgba(255,255,255,.025),0 0 0 56px rgba(255,255,255,.018)}.hero-inner{position:relative;z-index:1;max-width:720px}.eyebrow{font-size:10px;letter-spacing:.19em;font-weight:850;color:#c7d5e4}.identity-row{display:flex;align-items:center;gap:15px;margin:18px 0}.store-avatar{width:58px;height:58px;flex:0 0 58px;border-radius:17px;display:grid;place-items:center;background:rgba(255,255,255,.13);border:1px solid rgba(255,255,255,.2);font-size:25px;font-weight:800}.identity-copy{min-width:0}.identity-copy h1{font-size:clamp(27px,5vw,40px);line-height:1.07;letter-spacing:-.035em;margin:0;overflow-wrap:anywhere}.business-type{display:inline-block;margin-top:7px;color:#d7e2ec;font-size:11px;letter-spacing:.08em;text-transform:uppercase}.hero-intro{max-width:590px;margin:13px 0 0;color:#e0e8ef;font-size:15px;line-height:1.65}.store-details{display:flex;flex-wrap:wrap;gap:8px 19px;margin-top:17px}.detail-item{display:inline-flex;align-items:center;gap:7px;color:#d7e2ec;font-size:12px}.detail-icon{font-size:16px}.hero-actions{display:flex;flex-wrap:wrap;gap:9px;margin-top:23px}.button{display:inline-flex;align-items:center;justify-content:center;min-height:43px;padding:10px 16px;border-radius:11px;text-decoration:none;font-size:13px;font-weight:800;transition:transform .15s ease,background .15s ease}.button:hover{transform:translateY(-1px)}.button-primary{background:#fff;color:#172b43}.button-outline{border:1px solid rgba(255,255,255,.45);color:#fff;background:rgba(255,255,255,.07)}' +
+      '.catalog-shell{margin-top:24px}.catalog-header{display:flex;align-items:end;justify-content:space-between;gap:12px;padding:8px 2px 14px}.catalog-header h2{margin:3px 0 0;font-size:clamp(22px,4vw,29px);letter-spacing:-.025em}.catalog-kicker,.section-kicker{font-size:10px;text-transform:uppercase;letter-spacing:.15em;font-weight:850;color:#7c8998}.catalog-subtitle{color:#778495;font-size:12px;margin:6px 0 0}.category-nav{position:sticky;top:0;z-index:5;display:flex;align-items:center;gap:8px;overflow-x:auto;padding:11px 2px 13px;margin:0 0 8px;background:rgba(245,246,248,.95);backdrop-filter:blur(12px);scrollbar-width:none}.category-nav::-webkit-scrollbar{display:none}.category-nav-label{flex:0 0 auto;margin-right:3px;color:#8390a0;font-size:10px;text-transform:uppercase;letter-spacing:.1em;font-weight:800}.category-nav a{flex:0 0 auto;display:inline-flex;align-items:center;padding:8px 13px;border:1px solid #e1e6ec;border-radius:999px;background:#fff;color:#42546a;text-decoration:none;font-size:12px;font-weight:700}.category-nav a:hover{border-color:#9aabba;color:#182e46}' +
+      '.category-section{scroll-margin-top:76px;margin:8px 0 28px}.section-heading{display:flex;align-items:end;justify-content:space-between;gap:10px;margin:0 1px 12px}.section-heading h3{font-size:19px;letter-spacing:-.02em;margin:3px 0 0}.item-count{font-size:11px;color:#8793a1}.catalog-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:15px}.catalog-card{overflow:hidden;border:1px solid #e6eaf0;border-radius:16px;background:#fff;box-shadow:0 5px 18px rgba(28,44,64,.035);min-width:0}.catalog-photo{overflow:hidden;background:#edf1f4;aspect-ratio:4/3}.catalog-photo img{display:block;width:100%;height:100%;object-fit:cover;transition:transform .25s ease}.catalog-card:hover .catalog-photo img{transform:scale(1.035)}.photo-placeholder{display:grid;place-items:center;width:100%;height:100%;background:linear-gradient(140deg,#e6ebef,#f4f6f8);color:#8694a3}.photo-placeholder span{display:grid;place-items:center;width:43px;height:43px;border:1px solid #cad3dc;border-radius:14px;font-size:18px;font-weight:800}.catalog-copy{padding:14px 15px 16px}.catalog-copy h4{margin:0;color:#1b2b3d;font-size:15px;line-height:1.35;overflow-wrap:anywhere}.item-description{margin:7px 0 0;color:#778495;font-size:12px;line-height:1.55;overflow-wrap:anywhere}.item-price{display:block;margin-top:12px;color:#172e49;font-size:15px;font-weight:850;font-variant-numeric:tabular-nums}' +
+      '.menu-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.menu-card{display:flex;align-items:stretch;min-height:122px}.menu-card .catalog-photo{order:2;flex:0 0 116px;aspect-ratio:auto;min-height:122px}.menu-card .catalog-copy{flex:1;padding:14px;display:flex;flex-direction:column;align-items:flex-start}.menu-card .item-price{margin-top:auto;padding-top:10px}.service-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.service-card{display:flex;align-items:stretch}.service-card .catalog-photo{flex:0 0 104px;aspect-ratio:auto;min-height:112px}.service-card .catalog-copy{flex:1}.empty-state{padding:42px 22px;text-align:center;border:1px dashed #d7dfe7;border-radius:19px;background:#fff}.empty-icon{display:grid;place-items:center;width:46px;height:46px;margin:0 auto 12px;border-radius:15px;background:#edf2f6;color:#5d7188;font-size:22px}.empty-state h3{margin:0;font-size:17px}.empty-state p{max-width:430px;margin:8px auto 0;color:#778495;font-size:13px}.empty-action{margin-top:15px}.store-footer{margin-top:30px;padding:20px 4px;border-top:1px solid #e1e6ec;display:flex;justify-content:space-between;align-items:center;gap:12px;color:#8a96a3;font-size:11px}.store-footer strong{color:#586779;font-size:12px}' +
+      '@media(max-width:760px){.catalog-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.menu-grid{grid-template-columns:1fr}.service-grid{grid-template-columns:1fr}}@media(max-width:480px){.page-shell{width:min(100% - 22px,1080px);padding-top:10px}.store-hero{border-radius:20px;padding:24px 19px}.store-avatar{width:49px;height:49px;flex-basis:49px;border-radius:14px}.hero-intro{font-size:13px}.hero-actions .button{flex:1}.catalog-grid{gap:10px}.product-card .catalog-copy{padding:11px}.product-card .catalog-copy h4{font-size:13px}.store-footer{align-items:flex-start;flex-direction:column}}@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}.button,.catalog-photo img{transition:none}}' +
+      '</style></head><body><main class="page-shell"><div class="topbar"><span class="wordmark">SMARTBIZ</span><span class="topbar-tag">Official business page</span></div>' +
+      '<header class="store-hero"><div class="hero-inner"><div class="eyebrow">' + escapeHtml(presentation.eyebrow) + '</div>' +
+      '<div class="identity-row"><div class="store-avatar" aria-hidden="true">' + firstLetter + '</div><div class="identity-copy"><h1>' + businessName +
+      '</h1><span class="business-type">' + typeLabel + '</span></div></div><p class="hero-intro">' + escapeHtml(presentation.intro) + '</p>' +
+      '<div class="store-details">' + address + '</div><div class="hero-actions">' + phoneLink + joinLink + '</div></div></header>' +
+      '<section class="catalog-shell" id="catalog"><div class="catalog-header"><div><span class="catalog-kicker">' + escapeHtml(presentation.eyebrow) +
+      '</span><h2>' + escapeHtml(presentation.title) + '</h2><p class="catalog-subtitle">' + escapeHtml(presentation.intro) + '</p></div></div>' +
+      categoryNav + catalogContent + '</section><footer class="store-footer"><strong>' + businessName +
+      '</strong><span>Store information provided by the business · Powered by SmartBiz</span></footer></main></body></html>';
+
+    return headers.code(200).type("text/html; charset=utf-8").send(html);
   });
 
   // Telegram Mini App static shell. Telegram initData is sent only in the
