@@ -26,5 +26,8 @@
   },
   "prisma": {
     "seed": "node prisma/seed.js"
+  },
+  "overrides": {
+    "effect": "^3.22.1"
   }
 }
