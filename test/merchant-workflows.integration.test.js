@@ -157,7 +157,7 @@ test("merchant onboarding and tenant workflows persist safely in PostgreSQL", as
     const offerButton = sentTelegramMessages[0].extra.reply_markup.inline_keyboard[0][0];
     assert.equal(offerButton.text, "View this offer");
     const offerPath = new URL(offerButton.url).pathname;
-    assert.match(offerPath, /^\\/c\\/[A-Za-z0-9_-]{32}$/);
+    assert.match(offerPath, /^\/c\/[A-Za-z0-9_-]{32}$/);
     const offerView = await app.inject({ method: "GET", url: offerPath });
     assert.equal(offerView.statusCode, 200, offerView.body);
     assert.match(offerView.body, /Free coffee on your next visit/);
