@@ -50,6 +50,20 @@ nav button[aria-current="page"]{outline:2px solid var(--tg-theme-button-color,#2
 .payment-status-failed{color:#f87171;background:rgba(248,113,113,.15)}
 .payment-status-refunded{color:#a78bfa;background:rgba(167,139,250,.15)}
 .low-stock-badge{display:inline-flex;align-items:center;width:max-content;padding:5px 9px;border-radius:999px;background:rgba(248,113,113,.16);color:#f87171;font-size:11px;font-weight:850;letter-spacing:.04em}
+.crm-customer{padding:16px 0}.crm-contact{display:block;margin-top:6px;overflow-wrap:anywhere}
+.crm-metrics{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin:12px 0}
+.crm-metrics span{font-size:12px;color:var(--tg-theme-hint-color,#687386)}
+.crm-metrics strong{font-size:14px}
+.crm-segment-badge{display:inline-flex;align-items:center;width:max-content;padding:5px 9px;border-radius:999px;font-size:10px;font-weight:850;letter-spacing:.04em}
+.crm-segment-new{color:#60a5fa;background:rgba(96,165,250,.15)}
+.crm-segment-repeat{color:#4ade80;background:rgba(74,222,128,.15)}
+.crm-segment-at_risk{color:#fb923c;background:rgba(251,146,60,.16)}
+.crm-segment-no_purchase{color:var(--tg-theme-hint-color,#687386);background:rgba(128,128,128,.14)}
+.crm-history{margin-top:12px;padding-top:10px;border-top:1px solid var(--tg-theme-section-separator-color,#ddd)}
+.crm-history>strong{display:block;font-size:12px;margin-bottom:6px}
+.crm-purchase{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 10px;padding:7px 0;font-size:12px}
+.crm-purchase span,.crm-purchase small{overflow-wrap:anywhere}
+.crm-purchase small{grid-column:1/-1;color:var(--tg-theme-hint-color,#687386)}
 </style></head>
 <body><main>
 <header><div class="brand">SMARTBIZ</div><h1>Business workspace</h1><p>Manage your business operations securely from Telegram.</p></header>
@@ -65,7 +79,7 @@ nav button[aria-current="page"]{outline:2px solid var(--tg-theme-button-color,#2
 <section id="dashboard" class="hidden">
 <div class="panel"><div class="topline"><div><div class="muted">CURRENT BUSINESS</div><h2 id="business-name-heading">Workspace</h2><div id="business-meta" class="muted"></div></div><button id="switch-workspace" class="secondary">Switch</button></div>
 <div id="subscription-line" class="muted"></div></div>
-<nav aria-label="Business sections"><button data-view="overview" aria-current="page">Overview</button><button data-view="products">Products</button><button data-view="customers">Customers</button><button data-view="orders">Orders</button><button data-view="payments">Payments</button><button data-view="inventory">Inventory</button><button data-view="profile">Profile</button></nav>
+<nav aria-label="Business sections"><button data-view="overview" aria-current="page">Overview</button><button data-view="products">Products</button><button data-view="customers">Customers</button><button data-view="crm">CRM</button><button data-view="orders">Orders</button><button data-view="payments">Payments</button><button data-view="inventory">Inventory</button><button data-view="profile">Profile</button></nav>
 <div id="view-content"></div><p id="dashboard-message" role="status" aria-live="polite"></p>
 </section>
 <p class="muted">SmartBiz verifies your Telegram identity. Workspace access is based on active membership and role.</p>

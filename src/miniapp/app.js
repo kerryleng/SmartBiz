@@ -118,6 +118,121 @@
       form.append(trackLabel, trackInventory);
       const submit = node("button", "Save product", "primary"); submit.type = "submit"; form.append(submit);
       root.append(form, listPanel("Products", records, (x) => x.name, (x) => `${state.business.currency} ${x.price} · ${x.status} · ${x.trackInventory ? "Inventory tracked" : "Not tracked"}`));
+    } else if (state.view === "crm") {
+      const summary = await api(base + "/crm/summary");
+      const filterForm = node("form", undefined, "panel");
+      filterForm.append(node("h2", "Customer segments"));
+      const searchLabel = node("label", "Search customers");
+      searchLabel.htmlFor = "crm-search";
+      const search = node("input");
+      search.id = "crm-search"; search.name = "search"; search.type = "search";
+      search.placeholder = "Name, phone or email";
+      const segmentLabel = node("label", "Segment");
+      segmentLabel.htmlFor = "crm-segment";
+      const segment = node("select");
+      segment.id = "crm-segment"; segment.name = "segment";
+      [
+        ["ALL", "All customers"],
+        ["NEW", "New customers"],
+        ["REPEAT", "Repeat buyers"],
+        ["AT_RISK", "At risk · no purchase in 30+ days"],
+        ["NO_PURCHASE", "Never purchased"],
+      ].forEach(([value, label]) => {
+        const option = node("option", label); option.value = value; segment.append(option);
+      });
+      const filterButton = node("button", "Apply filters", "primary");
+      filterButton.type = "submit";
+      filterForm.append(searchLabel,search,segmentLabel,segment,filterButton);
+
+      const attributedSales = Object.entries(summary.attributedSalesByCurrency || {})
+        .map(([currency, amount]) => `${currency} ${Number(amount).toFixed(2)}`).join(" · ")
+        || `${state.business.currency} 0.00`;
+      const stats = node("div", undefined, "stats");
+      [
+        [summary.totalCustomers, "Total customers"],
+        [summary.repeatCustomers, "Repeat buyers"],
+        [summary.newCustomers, "New buyers · 30 days"],
+        [summary.atRiskCustomers, "At risk · 30+ days"],
+        [summary.neverPurchased, "Never purchased"],
+        [attributedSales, "Customer-attributed sales"],
+      ].forEach(([value, label]) => {
+        const card = node("div", undefined, "stat");
+        card.append(node("b", value), node("span", label));
+        stats.append(card);
+      });
+
+      const customerPanel = node("section", undefined, "panel");
+      customerPanel.append(node("h2", "Customer activity"));
+      const loadCrmCustomers = async () => {
+        const params = new URLSearchParams({ segment: segment.value, limit: "100" });
+        const searchValue = search.value.trim();
+        if (searchValue) params.set("search", searchValue);
+        const records = await api(base + "/crm/customers?" + params.toString());
+        customerPanel.replaceChildren(node("h2", "Customer activity"));
+        if (!records.length) {
+          customerPanel.append(node("p", "No customers match this segment or search."));
+          return;
+        }
+        records.forEach((customer) => {
+          const card = node("article", undefined, "crm-customer item");
+          const heading = node("div", undefined, "order-heading");
+          const displayName = customer.displayName
+            || [customer.firstName, customer.lastName].filter(Boolean).join(" ")
+            || "Unnamed customer";
+          heading.append(node("strong", displayName, "order-number"));
+          const segmentLabels = {
+            NEW: "NEW", REPEAT: "REPEAT BUYER", AT_RISK: "AT RISK", NO_PURCHASE: "NO PURCHASE",
+          };
+          heading.append(node("span", segmentLabels[customer.segment] || customer.segment,
+            `crm-segment-badge crm-segment-${String(customer.segment).toLowerCase()}`));
+          card.append(heading);
+          const contact = [customer.phone, customer.email].filter(Boolean).join(" · ");
+          if (contact) card.append(node("small", contact, "crm-contact"));
+          const metrics = node("div", undefined, "crm-metrics");
+          const lifetimeValue = Object.entries(customer.lifetimeValueByCurrency || {})
+            .map(([currency, amount]) => `${currency} ${Number(amount).toFixed(2)}`).join(" · ")
+            || `${state.business.currency} 0.00`;
+          metrics.append(
+            node("span", `${customer.completedOrderCount} completed orders`),
+            node("strong", `${lifetimeValue} lifetime value`),
+          );
+          card.append(metrics);
+          if (customer.lastPurchaseAt) {
+            const ago = customer.daysSinceLastPurchase === 0
+              ? "today"
+              : `${customer.daysSinceLastPurchase} days ago`;
+            card.append(node("small", `Last purchase: ${new Date(customer.lastPurchaseAt).toLocaleDateString()} · ${ago}`, "crm-contact"));
+          } else {
+            card.append(node("small", "No completed purchase yet", "crm-contact"));
+          }
+          if (customer.notes) card.append(node("small", `Note: ${customer.notes}`, "crm-contact"));
+          if (customer.recentPurchases?.length) {
+            const history = node("div", undefined, "crm-history");
+            history.append(node("strong", "Recent purchase history"));
+            customer.recentPurchases.forEach((purchase) => {
+              const purchaseRow = node("div", undefined, "crm-purchase");
+              const purchaseLabel = `${purchase.orderNumber} · ${new Date(purchase.createdAt).toLocaleDateString()}`;
+              purchaseRow.append(node("span", purchaseLabel));
+              purchaseRow.append(node("strong", `${purchase.currency || state.business.currency} ${Number(purchase.total).toFixed(2)}`));
+              if (purchase.items?.length) {
+                purchaseRow.append(node("small", purchase.items.map((item) => `${item.productName} × ${Number(item.quantity)}`).join(" · ")));
+              }
+              history.append(purchaseRow);
+            });
+            card.append(history);
+          }
+          customerPanel.append(card);
+        });
+      };
+      filterForm.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        filterButton.disabled = true;
+        try { await loadCrmCustomers(); }
+        catch (error) { message(error.message, "error"); }
+        finally { filterButton.disabled = false; }
+      });
+      await loadCrmCustomers();
+      root.append(stats, filterForm, customerPanel);
     } else if (state.view === "customers") {
       const records = await api(base + "/customers");
       const form = node("form", undefined, "panel");

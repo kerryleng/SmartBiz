@@ -149,6 +149,43 @@ test("merchant onboarding and tenant workflows persist safely in PostgreSQL", as
     assert.equal(completedSummary.json().completedOrderCount, 1);
     assert.equal(completedSummary.json().completedSalesTotal, 5);
 
+    const crmSummary = await app.inject({
+      method: "GET", url: `/api/v1/businesses/${businessA.businessId}/crm/summary`, headers: ownerHeaders,
+    });
+    assert.equal(crmSummary.statusCode, 200, crmSummary.body);
+    assert.equal(crmSummary.json().totalCustomers, 1);
+    assert.equal(crmSummary.json().purchasingCustomers, 1);
+    assert.equal(crmSummary.json().newCustomers, 1);
+    assert.equal(crmSummary.json().repeatCustomers, 0);
+    assert.equal(crmSummary.json().neverPurchased, 0);
+    assert.deepEqual(crmSummary.json().attributedSalesByCurrency, { KHR: 5 });
+
+    const crmCustomers = await app.inject({
+      method: "GET",
+      url: `/api/v1/businesses/${businessA.businessId}/crm/customers?segment=NEW&search=Test%20Customer`,
+      headers: ownerHeaders,
+    });
+    assert.equal(crmCustomers.statusCode, 200, crmCustomers.body);
+    assert.equal(crmCustomers.json().length, 1);
+    assert.equal(crmCustomers.json()[0].segment, "NEW");
+    assert.equal(crmCustomers.json()[0].completedOrderCount, 1);
+    assert.deepEqual(crmCustomers.json()[0].lifetimeValueByCurrency, { KHR: 5 });
+    assert.equal(crmCustomers.json()[0].recentPurchases.length, 1);
+    assert.equal(crmCustomers.json()[0].recentPurchases[0].items[0].productName, "Coffee");
+
+    const prospectResponse = await app.inject({
+      method: "POST", url: `/api/v1/businesses/${businessA.businessId}/customers`,
+      headers: ownerHeaders, payload: { displayName: "New Prospect", phone: "012300000" },
+    });
+    assert.equal(prospectResponse.statusCode, 201, prospectResponse.body);
+    const noPurchaseSegment = await app.inject({
+      method: "GET", url: `/api/v1/businesses/${businessA.businessId}/crm/customers?segment=NO_PURCHASE`,
+      headers: ownerHeaders,
+    });
+    assert.equal(noPurchaseSegment.statusCode, 200);
+    assert.equal(noPurchaseSegment.json().length, 1);
+    assert.equal(noPurchaseSegment.json()[0].displayName, "New Prospect");
+
     const paymentResponse = await app.inject({
       method: "POST",
       url: `/api/v1/businesses/${businessA.businessId}/payments`,
