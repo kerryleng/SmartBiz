@@ -131,6 +131,14 @@ enum CampaignOfferRedemptionStatus {
   RELEASED
 }
 
+enum CustomerRetentionRunStatus {
+  RUNNING
+  COMPLETED
+  PARTIAL
+  FAILED
+  NO_AUDIENCE
+}
+
 model User {
   id          String   @id @default(cuid())
   telegramId  BigInt   @unique
@@ -187,6 +195,9 @@ model Business {
   campaignDeliveryRecipients CampaignDeliveryRecipient[]
   campaignAttributions CampaignAttribution[]
   campaignOfferRedemptions CampaignOfferRedemption[]
+  retentionAutomations CustomerRetentionAutomation[]
+  retentionRuns CustomerRetentionRun[]
+  retentionContacts CustomerRetentionContact[]
 
   @@index([type, isActive])
   @@index([createdByUserId])
@@ -311,6 +322,7 @@ model Customer {
   campaignDeliveryRecipients CampaignDeliveryRecipient[]
   campaignAttributions CampaignAttribution[]
   offerRedemptions CampaignOfferRedemption[]
+  retentionContacts CustomerRetentionContact[]
 
   @@unique([businessId, id])
   @@unique([businessId, telegramId])
@@ -500,6 +512,7 @@ model MarketingCampaign {
   delivery MarketingCampaignDelivery?
   attributions CampaignAttribution[]
   offerRedemptions CampaignOfferRedemption[]
+  retentionRun CustomerRetentionRun?
 
   @@unique([businessId, id])
   @@index([businessId, status, createdAt])
@@ -597,6 +610,79 @@ model CampaignAttribution {
   @@index([businessId, campaignId, clickedAt])
   @@index([businessId, customerId, attributionExpiresAt])
   @@index([tokenExpiresAt, sentAt])
+}
+
+
+model CustomerRetentionAutomation {
+  id                    String   @id @default(cuid())
+  businessId            String
+  enabled               Boolean  @default(false)
+  inactivityDays        Int      @default(30)
+  cooldownDays          Int      @default(30)
+  maxRecipientsPerRun   Int      @default(25)
+  messageTemplate       String   @default("Hi {customerName}, we miss you! Visit {businessName} again soon. We would love to see you.") @db.Text
+  offerType             CampaignOfferType?
+  discountValue         Decimal? @db.Decimal(12, 2)
+  maxDiscount           Decimal? @db.Decimal(12, 2)
+  offerValidDays        Int      @default(7)
+  nextRunAt             DateTime?
+  lastRunAt             DateTime?
+  lastRunStatus         CustomerRetentionRunStatus?
+  createdByUserId       String
+  updatedByUserId       String
+  createdAt             DateTime @default(now())
+  updatedAt             DateTime @updatedAt
+
+  business Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  contacts CustomerRetentionContact[]
+  runs CustomerRetentionRun[]
+
+  @@unique([businessId, id])
+  @@unique([businessId])
+  @@index([enabled, nextRunAt])
+}
+
+model CustomerRetentionRun {
+  id              String                    @id @default(cuid())
+  businessId      String
+  automationId    String
+  campaignId      String?
+  status          CustomerRetentionRunStatus @default(RUNNING)
+  startedAt       DateTime                  @default(now())
+  finishedAt      DateTime?
+  eligibleCount   Int                       @default(0)
+  sentCount       Int                       @default(0)
+  failedCount     Int                       @default(0)
+  skippedCount    Int                       @default(0)
+  lastError       String?
+  createdAt       DateTime                  @default(now())
+
+  business Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  automation CustomerRetentionAutomation @relation(fields: [businessId, automationId], references: [businessId, id], onDelete: Cascade)
+  campaign MarketingCampaign? @relation(fields: [businessId, campaignId], references: [businessId, id], onDelete: SetNull)
+
+  @@unique([businessId, id])
+  @@unique([businessId, campaignId])
+  @@index([businessId, automationId, startedAt])
+}
+
+model CustomerRetentionContact {
+  id           String   @id @default(cuid())
+  businessId   String
+  automationId String
+  customerId   String
+  lastSentAt   DateTime
+  lastCampaignId String?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  business Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  automation CustomerRetentionAutomation @relation(fields: [businessId, automationId], references: [businessId, id], onDelete: Cascade)
+  customer Customer @relation(fields: [businessId, customerId], references: [businessId, id], onDelete: Cascade)
+
+  @@unique([businessId, automationId, customerId])
+  @@index([businessId, automationId, lastSentAt])
+  @@index([businessId, customerId])
 }
 
 model LoyaltyAccount {
