@@ -52,6 +52,8 @@ jobs:
         run: |
           node --check index.js
           node --check prisma/seed.js
+          node --check src/auth/telegram-init-data.js
+          node --check src/api/app.js
       - name: Validate Prisma schema
         run: npx prisma validate
       - name: Generate Prisma Client
