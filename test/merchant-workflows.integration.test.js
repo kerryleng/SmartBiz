@@ -622,6 +622,86 @@ test("merchant onboarding and tenant workflows persist safely in PostgreSQL", as
     });
     assert.equal(unauthorizedTenant.statusCode, 403);
 
+    const lapsedCustomer = await prisma.customer.create({
+      data: {
+        businessId: businessA.businessId, displayName: "Lapsed Customer",
+        marketingOptIn: true, marketingConsentUpdatedAt: new Date(),
+        telegramId: BigInt(ownerId + 9000),
+      },
+    });
+    await prisma.order.create({
+      data: {
+        businessId: businessA.businessId, customerId: lapsedCustomer.id,
+        orderNumber: "OLD-" + Date.now(), status: "COMPLETED",
+        subtotal: "25.00", discount: "0.00", total: "25.00", currency: "KHR",
+        createdAt: new Date(Date.now() - 45 * 86400000),
+      },
+    });
+    const retentionConfig = await app.inject({
+      method: "PUT",
+      url: "/api/v1/businesses/" + businessA.businessId + "/retention-automation",
+      headers: ownerHeaders,
+      payload: {
+        enabled: true, inactivityDays: 30, cooldownDays: 30, maxRecipientsPerRun: 5,
+        messageTemplate: "Hi {customerName}, we miss you at {businessName}.",
+        offerType: "PERCENT", discountValue: 10, maxDiscount: 2, offerValidDays: 7,
+      },
+    });
+    assert.equal(retentionConfig.statusCode, 201, retentionConfig.body);
+    assert.equal(retentionConfig.json().enabled, true);
+    assert.ok(retentionConfig.json().nextRunAt);
+    const retentionPreview = await app.inject({
+      method: "GET",
+      url: "/api/v1/businesses/" + businessA.businessId + "/retention-automation/preview",
+      headers: ownerHeaders,
+    });
+    assert.equal(retentionPreview.statusCode, 200, retentionPreview.body);
+    assert.equal(retentionPreview.json().lapsedCustomers, 1);
+    assert.equal(retentionPreview.json().optedInCustomers, 1);
+    assert.equal(retentionPreview.json().telegramLinkedCustomers, 1);
+    assert.equal(retentionPreview.json().cooldownEligibleCustomers, 1);
+    assert.equal(retentionPreview.json().estimatedRecipients, 1);
+    const retentionRun = await app.inject({
+      method: "POST",
+      url: "/api/v1/businesses/" + businessA.businessId + "/retention-automation/run-now",
+      headers: ownerHeaders, payload: {},
+    });
+    assert.equal(retentionRun.statusCode, 200, retentionRun.body);
+    assert.equal(retentionRun.json().status, "COMPLETED");
+    assert.equal(retentionRun.json().eligibleCount, 1);
+    assert.equal(retentionRun.json().sentCount, 1);
+    assert.equal(sentTelegramMessages.length, 2);
+    assert.equal(sentTelegramMessages[1].chatId, ownerId + 9000);
+    assert.match(sentTelegramMessages[1].message, /Hi Lapsed Customer, we miss you at Integration Restaurant/);
+    assert.match(sentTelegramMessages[1].message, /10% off/);
+    const retentionButton = sentTelegramMessages[1].extra.reply_markup.inline_keyboard[0][0];
+    assert.equal(retentionButton.text, "View your offer");
+    const retentionPath = new URL(retentionButton.url).pathname;
+    const retentionOfferPage = await app.inject({ method: "GET", url: retentionPath });
+    assert.equal(retentionOfferPage.statusCode, 200, retentionOfferPage.body);
+    assert.match(retentionOfferPage.body, /10% off/);
+    const retentionContact = await prisma.customerRetentionContact.findUnique({
+      where: { businessId_automationId_customerId: {
+        businessId: businessA.businessId, automationId: retentionConfig.json().id, customerId: lapsedCustomer.id,
+      } },
+    });
+    assert.ok(retentionContact.lastSentAt instanceof Date);
+    const retentionCooldownRun = await app.inject({
+      method: "POST",
+      url: "/api/v1/businesses/" + businessA.businessId + "/retention-automation/run-now",
+      headers: ownerHeaders, payload: {},
+    });
+    assert.equal(retentionCooldownRun.statusCode, 200, retentionCooldownRun.body);
+    assert.equal(retentionCooldownRun.json().status, "NO_AUDIENCE");
+    assert.equal(sentTelegramMessages.length, 2, "the cooldown prevents a second message");
+    const retentionHistory = await app.inject({
+      method: "GET",
+      url: "/api/v1/businesses/" + businessA.businessId + "/retention-automation",
+      headers: ownerHeaders,
+    });
+    assert.equal(retentionHistory.statusCode, 200);
+    assert.equal(retentionHistory.json().runs.length, 2);
+    assert.deepEqual(retentionHistory.json().runs.map((run) => run.status), ["NO_AUDIENCE", "COMPLETED"]);
     const tenantAProducts = await prisma.product.findMany({ where: { businessId: businessA.businessId } });
     assert.equal(tenantAProducts.length, 1);
     assert.equal(tenantAProducts[0].id, product.id);
@@ -632,6 +712,8 @@ test("merchant onboarding and tenant workflows persist safely in PostgreSQL", as
       await prisma.orderItem.deleteMany({ where: { businessId } });
       await prisma.payment.deleteMany({ where: { businessId } });
       await prisma.campaignOfferRedemption.deleteMany({ where: { businessId } });
+      await prisma.customerRetentionContact.deleteMany({ where: { businessId } });
+      await prisma.customerRetentionAutomation.deleteMany({ where: { businessId } });
       await prisma.order.deleteMany({ where: { businessId } });
       await prisma.campaignAttribution.deleteMany({ where: { businessId } });
       await prisma.marketingCampaign.deleteMany({ where: { businessId } });
