@@ -266,3 +266,38 @@ test("profile updates are owner/admin-only and server-scoped", async () => {
   assert.equal(denied.statusCode, 403);
   await staffApp.close();
 });
+
+test("role matrix: staff reads but cannot write; manager writes but cannot administer", async () => {
+  const staff = basePrisma("STAFF");
+  staff.product = { findMany: async ({ where }) => {
+    assert.deepEqual(where, { businessId: "tenant-one", status: undefined });
+    return [{ id: "p1", businessId: "tenant-one" }];
+  }, create: async () => { throw new Error("staff write must be denied"); } };
+  const staffApp = createApiServer({ prisma: staff, botToken: token });
+  const staffRead = await staffApp.inject({
+    method: "GET", url: "/api/v1/businesses/tenant-one/products", headers,
+  });
+  assert.equal(staffRead.statusCode, 200);
+  const staffWrite = await staffApp.inject({
+    method: "POST", url: "/api/v1/businesses/tenant-one/products", headers,
+    payload: { name: "Blocked", price: 1 },
+  });
+  assert.equal(staffWrite.statusCode, 403);
+  await staffApp.close();
+
+  const manager = basePrisma("MANAGER");
+  manager.product = { create: async ({ data }) => ({ id: "manager-product", ...data }) };
+  manager.business = { update: async () => { throw new Error("manager profile admin action must be denied"); } };
+  const managerApp = createApiServer({ prisma: manager, botToken: token });
+  const managerWrite = await managerApp.inject({
+    method: "POST", url: "/api/v1/businesses/tenant-one/products", headers,
+    payload: { name: "Allowed manager product", price: 1 },
+  });
+  assert.equal(managerWrite.statusCode, 201);
+  const managerAdmin = await managerApp.inject({
+    method: "PATCH", url: "/api/v1/businesses/tenant-one/profile", headers,
+    payload: { name: "Blocked profile change" },
+  });
+  assert.equal(managerAdmin.statusCode, 403);
+  await managerApp.close();
+});
