@@ -906,3 +906,134 @@ test("CRM rejects unknown customer segments and remains readable by staff", asyn
   assert.equal(allowed.statusCode, 200);
   await app.close();
 });
+
+
+test("customer marketing consent is explicit and tenant-scoped", async () => {
+  const prisma = basePrisma();
+  let createdData;
+  let updateArgs;
+  prisma.customer = {
+    create: async ({ data }) => {
+      createdData = data;
+      return { id: "customer-new", ...data };
+    },
+    findFirst: async ({ where }) => {
+      assert.deepEqual(where, { id: "customer-new", businessId: "tenant-one" });
+      return { id: "customer-new" };
+    },
+    update: async (args) => {
+      updateArgs = args;
+      return { id: "customer-new", ...args.data };
+    },
+  };
+  prisma.user = { findUnique: async () => ({ id: "user-one" }) };
+  const app = createApiServer({ prisma, botToken: token });
+  const created = await app.inject({
+    method: "POST", url: "/api/v1/businesses/tenant-one/customers", headers,
+    payload: { displayName: "Opted In", marketingOptIn: true },
+  });
+  assert.equal(created.statusCode, 201);
+  assert.equal(createdData.businessId, "tenant-one");
+  assert.equal(createdData.marketingOptIn, true);
+  assert.ok(createdData.marketingConsentUpdatedAt instanceof Date);
+
+  const revoked = await app.inject({
+    method: "PATCH",
+    url: "/api/v1/businesses/tenant-one/customers/customer-new/marketing-consent",
+    headers, payload: { marketingOptIn: false },
+  });
+  assert.equal(revoked.statusCode, 200);
+  assert.deepEqual(updateArgs.where, { businessId_id: { businessId: "tenant-one", id: "customer-new" } });
+  assert.deepEqual(updateArgs.data, { marketingOptIn: false, marketingConsentUpdatedAt: null });
+  await app.close();
+});
+
+test("campaign drafts are tenant-owned and audience previews include only opted-in customers", async () => {
+  const prisma = basePrisma();
+  let campaignData;
+  let audienceWhere;
+  prisma.user = { findUnique: async () => ({ id: "user-one" }) };
+  prisma.marketingCampaign = {
+    create: async ({ data }) => { campaignData = data; return { id: "campaign-new", ...data }; },
+    findFirst: async ({ where }) => {
+      assert.deepEqual(where, { id: "campaign-new", businessId: "tenant-one" });
+      return { id: "campaign-new", audienceSegment: "REPEAT", status: "DRAFT" };
+    },
+  };
+  prisma.order = { groupBy: async ({ by, where }) => {
+    assert.deepEqual(by, ["customerId", "currency"]);
+    assert.deepEqual(where, { businessId: "tenant-one", status: "COMPLETED", customerId: { not: null } });
+    const recent = new Date();
+    return [
+      { customerId: "customer-repeat", currency: "USD", _count: { _all: 2 }, _max: { createdAt: recent }, _sum: { total: "12.00" } },
+      { customerId: "customer-single", currency: "USD", _count: { _all: 1 }, _max: { createdAt: recent }, _sum: { total: "5.00" } },
+    ];
+  } };
+  prisma.customer = {
+    count: async ({ where }) => { audienceWhere = where; return 1; },
+    findMany: async ({ where }) => {
+      assert.deepEqual(where, audienceWhere);
+      return [{ id: "customer-repeat", displayName: "Sokha", phone: "012345678", marketingConsentUpdatedAt: new Date() }];
+    },
+  };
+  const app = createApiServer({ prisma, botToken: token });
+  const created = await app.inject({
+    method: "POST", url: "/api/v1/businesses/tenant-one/marketing/campaigns", headers,
+    payload: { name: "Repeat buyer offer", message: "Welcome back!", audienceSegment: "REPEAT", promotionText: "Free drink this week" },
+  });
+  assert.equal(created.statusCode, 201, created.body);
+  assert.equal(campaignData.businessId, "tenant-one");
+  assert.equal(campaignData.createdByUserId, "user-one");
+  assert.equal(campaignData.status, "DRAFT");
+  const audience = await app.inject({
+    method: "GET", url: "/api/v1/businesses/tenant-one/marketing/campaigns/campaign-new/audience", headers,
+  });
+  assert.equal(audience.statusCode, 200, audience.body);
+  assert.equal(audience.json().audienceCount, 1);
+  assert.equal(audience.json().optedInOnly, true);
+  assert.deepEqual(audienceWhere, {
+    businessId: "tenant-one", marketingOptIn: true, id: { in: ["customer-repeat"] },
+  });
+  await app.close();
+});
+
+test("loyalty API requires signed direction and records staff-audited points changes", async () => {
+  const prisma = basePrisma();
+  prisma.user = { findUnique: async () => ({ id: "user-one" }) };
+  let ledger;
+  prisma.$transaction = async (callback, options) => {
+    assert.deepEqual(options, { isolationLevel: "Serializable" });
+    return callback({
+      customer: { findFirst: async ({ where }) => {
+        assert.deepEqual(where, { id: "customer-a", businessId: "tenant-one" });
+        return { id: "customer-a" };
+      } },
+      loyaltyAccount: {
+        upsert: async () => ({ id: "account-a" }),
+        updateMany: async ({ where, data }) => {
+          assert.deepEqual(where, { id: "account-a", businessId: "tenant-one" });
+          assert.deepEqual(data, { balance: { increment: 25 } });
+          return { count: 1 };
+        },
+        findUnique: async () => ({ id: "account-a", balance: 25, customer: { id: "customer-a" } }),
+      },
+      loyaltyTransaction: { create: async ({ data }) => { ledger = data; return { id: "ledger-a", ...data }; } },
+    });
+  };
+  const app = createApiServer({ prisma, botToken: token });
+  const created = await app.inject({
+    method: "POST", url: "/api/v1/businesses/tenant-one/loyalty/transactions", headers,
+    payload: { customerId: "customer-a", type: "EARN", pointsChange: 25, reason: "Welcome reward" },
+  });
+  assert.equal(created.statusCode, 201, created.body);
+  assert.equal(created.json().account.balance, 25);
+  assert.equal(ledger.createdByUserId, "user-one");
+  assert.equal(ledger.pointsChange, 25);
+  const invalidDirection = await app.inject({
+    method: "POST", url: "/api/v1/businesses/tenant-one/loyalty/transactions", headers,
+    payload: { customerId: "customer-a", type: "REDEEM", pointsChange: 5, reason: "Invalid positive redemption" },
+  });
+  assert.equal(invalidDirection.statusCode, 400);
+  assert.equal(invalidDirection.json().error, "invalid_points_direction");
+  await app.close();
+});
