@@ -351,6 +351,90 @@ export function createApiServer({
     );
   });
 
+  // Public merchant storefront. Only active businesses and active products are visible.
+  app.get("/s/:slug", async (request, reply) => {
+    const slug = parse(z.string().min(1).max(80).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/), request.params.slug);
+    const headers = reply
+      .header("Cache-Control", "no-store")
+      .header("Referrer-Policy", "no-referrer")
+      .header("X-Content-Type-Options", "nosniff")
+      .header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; img-src https: data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
+    const escapeHtml = (value) => String(value ?? "").replace(/[&<>"']/g, (character) => ({
+      "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+    })[character]);
+    const notFound = () => headers.code(404).type("text/html; charset=utf-8").send(
+      "<!doctype html><html lang=\\"en\\"><meta charset=\\"utf-8\\"><meta name=\\"viewport\\" content=\\"width=device-width,initial-scale=1\\"><title>Store not found</title><body><main><h1>Store not found</h1><p>This store link may be incorrect or the store is unavailable.</p></main></body></html>"
+    );
+    if (!slug) return notFound();
+
+    const business = await prisma.business.findFirst({
+      where: { slug, isActive: true },
+      select: {
+        name: true, type: true, phone: true, address: true, currency: true,
+        products: {
+          where: { status: "ACTIVE" },
+          orderBy: { createdAt: "desc" },
+          select: {
+            name: true, description: true, price: true, imageUrl: true,
+            category: { select: { name: true } },
+          },
+        },
+      },
+    });
+    if (!business) return notFound();
+
+    const businessName = escapeHtml(business.name);
+    const typeLabel = escapeHtml(String(business.type || "BUSINESS").replaceAll("_", " ").toLowerCase());
+    const safePhone = String(business.phone || "").replace(/[^0-9+]/g, "").slice(0, 24);
+    const phoneLink = safePhone
+      ? "<a class=\\"contact\\" href=\\"tel:" + escapeHtml(safePhone) + "\\">Call " + escapeHtml(business.phone) + "</a>"
+      : "";
+    const address = business.address
+      ? "<p class=\\"address\\">" + escapeHtml(business.address) + "</p>"
+      : "";
+    const cards = (business.products || []).map((product) => {
+      const imageUrl = (() => {
+        try {
+          const parsed = new URL(product.imageUrl);
+          return parsed.protocol === "https:" ? parsed.toString() : null;
+        } catch { return null; }
+      })();
+      const image = imageUrl
+        ? "<img src=\\"" + escapeHtml(imageUrl) + "\\" alt=\\"" + escapeHtml(product.name) + "\\" loading=\\"lazy\\">"
+        : "";
+      const description = product.description
+        ? "<p>" + escapeHtml(product.description) + "</p>"
+        : "";
+      const category = product.category?.name
+        ? "<span class=\\"category\\">" + escapeHtml(product.category.name) + "</span>"
+        : "";
+      const price = escapeHtml(business.currency || "USD") + " " +
+        Number(product.price || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+      return "<article class=\\"product\\">" + image + "<div class=\\"product-copy\\">" +
+        category + "<h3>" + escapeHtml(product.name) + "</h3>" + description +
+        "<strong>" + price + "</strong></div></article>";
+    }).join("");
+    const products = cards || "<div class=\\"empty\\"><h3>We are preparing our catalog</h3><p>Please contact the store for current products and services.</p></div>";
+    return headers.code(200).type("text/html; charset=utf-8").send(
+      "<!doctype html><html lang=\\"en\\"><head><meta charset=\\"utf-8\\">" +
+      "<meta name=\\"viewport\\" content=\\"width=device-width,initial-scale=1\\">" +
+      "<meta name=\\"theme-color\\" content=\\"#14233b\\"><title>" + businessName + " · SmartBiz Store</title>" +
+      "<style>*{box-sizing:border-box}body{margin:0;background:#f4f6fa;color:#172033;font:16px/1.5 system-ui,-apple-system,\\"Segoe UI\\",sans-serif}" +
+      "main{width:min(100% - 28px,920px);margin:0 auto;padding:30px 0 48px}.hero,.catalog{background:#fff;border-radius:20px;padding:24px;margin-bottom:18px;box-shadow:0 8px 30px #1720330b}" +
+      ".brand{font-size:11px;font-weight:850;letter-spacing:.16em;color:#2878d0}.type{font-size:12px;text-transform:capitalize;color:#64748b;margin:16px 0 2px}" +
+      "h1{font-size:clamp(28px,6vw,42px);line-height:1.12;margin:4px 0 10px}h2{font-size:21px;margin:0 0 18px}h3{font-size:17px;margin:7px 0}" +
+      ".address{color:#64748b;margin:5px 0}.contact{display:inline-block;margin-top:12px;padding:10px 14px;background:#2878d0;color:#fff;text-decoration:none;border-radius:10px;font-weight:700}" +
+      ".grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px}.product{overflow:hidden;border:1px solid #e5eaf1;border-radius:14px;background:#fff}" +
+      ".product img{display:block;width:100%;height:180px;object-fit:cover;background:#f4f6fa}.product-copy{padding:14px}.product-copy p{font-size:13px;color:#64748b;white-space:pre-wrap;overflow-wrap:anywhere}" +
+      ".product-copy strong{display:block;margin-top:12px}.category{font-size:10px;text-transform:uppercase;letter-spacing:.09em;color:#2878d0;font-weight:800}" +
+      ".empty{padding:24px;background:#f7f9fc;border-radius:12px;color:#64748b}footer{text-align:center;color:#94a3b8;font-size:12px;padding:14px}</style></head>" +
+      "<body><main><header class=\\"hero\\"><div class=\\"brand\\">SMARTBIZ STORE</div><p class=\\"type\\">" + typeLabel + "</p>" +
+      "<h1>" + businessName + "</h1>" + address + phoneLink + "</header>" +
+      "<section class=\\"catalog\\"><h2>Products &amp; services</h2><div class=\\"grid\\">" + products + "</div></section>" +
+      "<footer>Store information provided by the business · Powered by SmartBiz</footer></main></body></html>"
+    );
+  });
+
   // Telegram Mini App static shell. Telegram initData is sent only in the
   // Authorization header; the client never supplies a trusted user identity.
   app.get("/app", async (_request, reply) => {

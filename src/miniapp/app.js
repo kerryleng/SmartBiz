@@ -9,7 +9,7 @@
     catalog: [{ view: "products", label: "Products" }, { view: "inventory", label: "Inventory" }],
     customers: [{ view: "customers", label: "Customer list" }, { view: "crm", label: "Segments & activity" }, { view: "loyalty", label: "Loyalty" }],
     growth: [{ view: "marketing", label: "Campaigns" }, { view: "retention", label: "Retention" }, { view: "analytics", label: "Analytics" }],
-    settings: [{ view: "billing", label: "Billing & plans" }, { view: "profile", label: "Business profile" }],
+    settings: [{ view: "billing", label: "Billing & plans" }, { view: "profile", label: "Business profile" }, { view: "online-store", label: "Online store" }],
   };
   const defaultViews = { home: "overview", sales: "orders", catalog: "products", customers: "customers", growth: "marketing", settings: "billing" };
   const viewGroups = Object.fromEntries(Object.entries(navigationSections).flatMap(([group, items]) =>
@@ -1400,6 +1400,57 @@
       if (!["OWNER","ADMIN"].includes(state.business.role)) { panel.append(node("p","Only business owners and admins can edit this profile.")); submit.disabled=true; }
       panel.append(submit);
       root.append(panel);
+    } else if (state.view === "online-store") {
+      const profile = await api(base + "/profile");
+      const storeUrl = window.location.origin + "/s/" + encodeURIComponent(profile.slug);
+      const qrUrl = "https://api.qrserver.com/v1/create-qr-code/?size=360x360&margin=16&format=png&data=" + encodeURIComponent(storeUrl);
+      const sharePanel = node("section", undefined, "panel");
+      sharePanel.append(node("h2", "Share your store"));
+      sharePanel.append(node("p", "Give customers one permanent link to your public store page. Active products and your public contact details are shown there."));
+      const urlInput = node("input");
+      urlInput.type = "url";
+      urlInput.readOnly = true;
+      urlInput.value = storeUrl;
+      urlInput.setAttribute("aria-label", "Public store URL");
+      const actions = node("div", undefined, "store-link-actions");
+      const copyButton = node("button", "Copy URL", "secondary");
+      copyButton.type = "button";
+      copyButton.addEventListener("click", async () => {
+        try {
+          if (navigator.clipboard?.writeText) {
+            await navigator.clipboard.writeText(storeUrl);
+          } else {
+            urlInput.select();
+            if (!document.execCommand("copy")) throw new Error("Clipboard access unavailable");
+          }
+          message("Store URL copied.", "success");
+        } catch {
+          urlInput.focus();
+          urlInput.select();
+          message("Select the URL above and copy it to share your store.", "error");
+        }
+      });
+      const previewLink = node("a", "Preview store", "store-action-link");
+      previewLink.href = storeUrl;
+      previewLink.target = "_blank";
+      previewLink.rel = "noopener";
+      actions.append(copyButton, previewLink);
+      sharePanel.append(urlInput, actions);
+
+      const qrPanel = node("section", undefined, "panel");
+      qrPanel.append(node("h2", "Store QR code"));
+      qrPanel.append(node("p", "Customers scan this code to open your store page. This is a store QR, not a KHQR payment code."));
+      const qrImage = node("img");
+      qrImage.className = "store-qr-image";
+      qrImage.alt = "QR code linking to " + storeUrl;
+      qrImage.loading = "lazy";
+      qrImage.src = qrUrl;
+      const qrLink = node("a", "Open QR image to save or print", "store-action-link");
+      qrLink.href = qrUrl;
+      qrLink.target = "_blank";
+      qrLink.rel = "noopener";
+      qrPanel.append(qrImage, qrLink);
+      root.append(sharePanel, qrPanel);
     }
     message("");
   }

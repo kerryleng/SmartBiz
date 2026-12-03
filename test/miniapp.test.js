@@ -149,6 +149,9 @@ test("serves Mini App client which sends Telegram initData in authorization head
   assert.ok(response.body.includes("Business profile"));
   assert.ok(response.body.includes("dashboard/summary"));
   assert.ok(response.body.includes("Save profile"));
+  assert.ok(response.body.includes("Share your store"));
+  assert.ok(response.body.includes("Store QR code"));
+  assert.ok(response.body.includes("/s/"));
   assert.ok(response.body.includes('["profile", "inventory-threshold"].includes(form.dataset.create) ? "PATCH" : "POST"'));
   assert.ok(response.body.includes("inventory/adjustments"));
   assert.ok(response.body.includes("inventory/movements"));
@@ -193,5 +196,49 @@ test("business discovery rejects unauthenticated requests", async () => {
   const app = createApiServer({ prisma: {}, botToken: "miniapp-test-token" });
   const response = await app.inject({ method: "GET", url: "/api/v1/me/businesses" });
   assert.equal(response.statusCode, 401);
+  await app.close();
+});
+
+test("public store page renders active business catalog and hides inactive products", async () => {
+  let query;
+  const prisma = {
+    business: { findFirst: async (args) => {
+      query = args;
+      return {
+        name: "Kerry Coffee",
+        type: "ONLINE_SELLER",
+        phone: "+855 12 345 678",
+        address: "Phnom Penh, Cambodia",
+        currency: "USD",
+        products: [
+          { name: "Iced Latte", description: "Fresh coffee", price: "3.50", imageUrl: null, category: { name: "Drinks" } },
+          { name: "House Beans", description: null, price: "9.00", imageUrl: "http://unsafe.example/image.jpg", category: null },
+        ],
+      };
+    } },
+  };
+  const app = createApiServer({ prisma, botToken: "miniapp-test-token" });
+  const response = await app.inject({ method: "GET", url: "/s/kerry-coffee-a1b2c3d4" });
+  assert.equal(response.statusCode, 200);
+  assert.equal(response.headers["cache-control"], "no-store");
+  assert.equal(query.where.slug, "kerry-coffee-a1b2c3d4");
+  assert.equal(query.where.isActive, true);
+  assert.deepEqual(query.select.products.where, { status: "ACTIVE" });
+  assert.ok(response.body.includes("Kerry Coffee"));
+  assert.ok(response.body.includes("Iced Latte"));
+  assert.ok(response.body.includes("USD 3.50"));
+  assert.ok(response.body.includes("Phnom Penh, Cambodia"));
+  assert.ok(response.body.includes("tel:+85512345678"));
+  assert.ok(!response.body.includes("http://unsafe.example/image.jpg"));
+  assert.ok(response.body.includes("Products &amp; services"));
+  await app.close();
+});
+
+test("public store page returns 404 for unknown or malformed slugs", async () => {
+  const app = createApiServer({ prisma: { business: { findFirst: async () => null } }, botToken: "miniapp-test-token" });
+  const missing = await app.inject({ method: "GET", url: "/s/unknown-store-12345678" });
+  assert.equal(missing.statusCode, 404);
+  const malformed = await app.inject({ method: "GET", url: "/s/../invalid" });
+  assert.equal(malformed.statusCode, 404);
   await app.close();
 });
