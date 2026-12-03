@@ -269,7 +269,9 @@ export function createApiServer({ prisma, botToken, getTelegramStatus = () => "s
           // Persist the composite FK scalar values; PostgreSQL enforces that
           // customer/product/order relationships remain within this business.
           businessId: context.businessId,
-          customerId: body.customerId ?? null,
+          customer: body.customerId
+            ? { connect: { businessId_id: { businessId: context.businessId, id: body.customerId } } }
+            : undefined,
           customerNote: body.customerNote,
           orderNumber, subtotal: subtotal.toFixed(2), discount: "0.00", total: subtotal.toFixed(2),
           items: {
