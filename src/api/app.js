@@ -898,6 +898,7 @@ export function createApiServer({
   app.post("/api/v1/businesses/:businessId/orders", tenantRoute(roles.write, async ({ request, context, reply }) => {
     const body = parse(z.object({
       customerId: idSchema.nullable().optional(),
+      campaignId: idSchema.optional(),
       customerNote: z.string().max(1000).optional(),
       items: z.array(z.object({ productId: idSchema, quantity: z.coerce.number().finite().positive().max(100000) }).strict()).min(1).max(100),
     }).strict(), request.body);
@@ -923,9 +924,73 @@ export function createApiServer({
           quantity: item.quantity.toFixed(3), unitPrice: unitPrice.toFixed(2),
           lineTotal: (unitPrice * item.quantity).toFixed(2) };
       });
-      const subtotal = items.reduce((sum, item) => sum + Number(item.lineTotal), 0);
+      const subtotal = Math.round((items.reduce((sum, item) => sum + Number(item.lineTotal), 0) + Number.EPSILON) * 100) / 100;
+      let discount = 0;
+      let campaignAttributionId = null;
+      let offerCampaign = null;
+      if (body.campaignId) {
+        if (!body.customerId) {
+          throw Object.assign(new Error("A linked customer is required to redeem this offer."), { code: "OFFER_NOT_ELIGIBLE" });
+        }
+        const now = new Date();
+        const touch = await tx.campaignAttribution.findFirst({
+          where: {
+            businessId: context.businessId,
+            campaignId: body.campaignId,
+            customerId: body.customerId,
+            sentAt: { not: null },
+            clickedAt: { not: null },
+            attributionExpiresAt: { gte: now },
+          },
+          include: { campaign: true },
+          orderBy: { clickedAt: "desc" },
+        });
+        offerCampaign = touch?.campaign ?? null;
+        if (!touch || !offerCampaign?.offerType || !offerCampaign.discountValue
+          || (offerCampaign.offerValidUntil && offerCampaign.offerValidUntil <= now)) {
+          throw Object.assign(new Error("This customer does not have a valid offer for this order."), { code: "OFFER_NOT_ELIGIBLE" });
+        }
+        const existingRedemption = await tx.campaignOfferRedemption.findUnique({
+          where: { businessId_campaignId_customerId: {
+            businessId: context.businessId, campaignId: body.campaignId, customerId: body.customerId,
+          } },
+          select: { id: true, status: true },
+        });
+        if (existingRedemption && existingRedemption.status !== "RELEASED") {
+          throw Object.assign(new Error("This customer has already reserved or redeemed this offer."), { code: "OFFER_ALREADY_USED" });
+        }
+        if (offerCampaign.maxRedemptions !== null) {
+          const used = await tx.campaignOfferRedemption.count({
+            where: { businessId: context.businessId, campaignId: body.campaignId, status: { in: ["RESERVED", "REDEEMED"] } },
+          });
+          if (used >= offerCampaign.maxRedemptions) {
+            throw Object.assign(new Error("This campaign has reached its redemption limit."), { code: "OFFER_REDEMPTION_LIMIT" });
+          }
+        }
+        const value = Number(offerCampaign.discountValue);
+        if (!Number.isFinite(value) || value <= 0
+          || (offerCampaign.offerType === "PERCENT" && value > 100)) {
+          throw Object.assign(new Error("Campaign discount configuration is invalid."), { code: "OFFER_INVALID_VALUE" });
+        }
+        if (offerCampaign.offerType === "PERCENT") {
+          discount = subtotal * value / 100;
+          if (offerCampaign.maxDiscount !== null && offerCampaign.maxDiscount !== undefined) {
+            discount = Math.min(discount, Number(offerCampaign.maxDiscount));
+          }
+        } else if (offerCampaign.offerType === "FIXED") {
+          discount = value;
+        } else {
+          throw Object.assign(new Error("Campaign discount type is invalid."), { code: "OFFER_INVALID_VALUE" });
+        }
+        discount = Math.min(subtotal, Math.round((discount + Number.EPSILON) * 100) / 100);
+        if (!Number.isFinite(discount) || discount <= 0) {
+          throw Object.assign(new Error("Campaign discount must be greater than zero."), { code: "OFFER_INVALID_VALUE" });
+        }
+        campaignAttributionId = touch.id;
+      }
+      const total = Math.max(0, Math.round((subtotal - discount + Number.EPSILON) * 100) / 100);
       const orderNumber = `SB-${Date.now().toString(36).toUpperCase()}-${randomUUID().slice(0, 5).toUpperCase()}`;
-      return tx.order.create({
+      const createdOrder = await tx.order.create({
         data: {
           // Use Prisma's checked relation inputs consistently. The composite
           // tenant keys ensure every connected record belongs to this business.
@@ -934,7 +999,10 @@ export function createApiServer({
             ? { connect: { businessId_id: { businessId: context.businessId, id: body.customerId } } }
             : undefined,
           customerNote: body.customerNote,
-          orderNumber, currency: business.currency, subtotal: subtotal.toFixed(2), discount: "0.00", total: subtotal.toFixed(2),
+          orderNumber, currency: business.currency, subtotal: subtotal.toFixed(2), discount: discount.toFixed(2), total: total.toFixed(2),
+          ...(campaignAttributionId ? {
+            campaignAttribution: { connect: { businessId_id: { businessId: context.businessId, id: campaignAttributionId } } },
+          } : {}),
           statusHistory: {
             create: {
               previousStatus: null,
@@ -960,6 +1028,49 @@ export function createApiServer({
           },
         },
       });
+      if (campaignAttributionId && offerCampaign) {
+        const redemptionData = {
+          businessId: context.businessId,
+          campaignId: body.campaignId,
+          attributionId: campaignAttributionId,
+          customerId: body.customerId,
+          orderId: createdOrder.id,
+          currency: business.currency,
+          discountAmount: discount.toFixed(2),
+          status: "RESERVED",
+          reservedAt: new Date(),
+          redeemedAt: null,
+          releasedAt: null,
+        };
+        await tx.campaignOfferRedemption.upsert({
+          where: { businessId_campaignId_customerId: {
+            businessId: context.businessId, campaignId: body.campaignId, customerId: body.customerId,
+          } },
+          create: redemptionData,
+          update: {
+            attributionId: campaignAttributionId,
+            orderId: createdOrder.id,
+            currency: business.currency,
+            discountAmount: discount.toFixed(2),
+            status: "RESERVED",
+            reservedAt: new Date(),
+            redeemedAt: null,
+            releasedAt: null,
+          },
+        });
+        return tx.order.findFirst({
+          where: { id: createdOrder.id, businessId: context.businessId },
+          include: {
+            items: true,
+            statusHistory: {
+              orderBy: { createdAt: "desc" },
+              select: { previousStatus: true, newStatus: true, createdAt: true },
+            },
+            offerRedemption: { select: { status: true, discountAmount: true } },
+          },
+        });
+      }
+      return createdOrder;
     });
     return reply.code(201).send(created);
   }));
@@ -976,7 +1087,10 @@ export function createApiServer({
 
       const current = await prisma.order.findFirst({
         where: { id: orderId, businessId: context.businessId },
-        select: { id: true, status: true, customerId: true, createdAt: true, campaignAttributionId: true },
+        select: {
+          id: true, status: true, customerId: true, createdAt: true, campaignAttributionId: true,
+          offerRedemption: { select: { id: true, status: true } },
+        },
       });
       if (!current) return sendError(reply, 404, "order_not_found");
       const allowedNextStatuses = orderStatusTransitions[current.status] ?? [];
@@ -1055,6 +1169,30 @@ export function createApiServer({
                 reason: `Order ${orderId} completed`,
                 referenceId: orderId,
               },
+            });
+          }
+        }
+
+        if (current.offerRedemption?.status === "RESERVED") {
+          if (body.status === "COMPLETED") {
+            await tx.campaignOfferRedemption.updateMany({
+              where: {
+                id: current.offerRedemption.id,
+                businessId: context.businessId,
+                orderId,
+                status: "RESERVED",
+              },
+              data: { status: "REDEEMED", redeemedAt: new Date() },
+            });
+          } else if (body.status === "CANCELED") {
+            await tx.campaignOfferRedemption.updateMany({
+              where: {
+                id: current.offerRedemption.id,
+                businessId: context.businessId,
+                orderId,
+                status: "RESERVED",
+              },
+              data: { status: "RELEASED", orderId: null, releasedAt: new Date() },
             });
           }
         }
@@ -1245,7 +1383,6 @@ export function createApiServer({
           offerType: campaign.offerType,
           discountValue: Number(campaign.discountValue),
           maxDiscount: campaign.maxDiscount === null ? null : Number(campaign.maxDiscount),
-          currency: context.subscription.business?.currency ?? null,
           maxRedemptions: campaign.maxRedemptions,
           redemptionsRemaining: campaign.maxRedemptions === null ? null : campaign.maxRedemptions - redemptionCount,
           offerValidUntil: campaign.offerValidUntil,
