@@ -235,10 +235,20 @@ test("public service booking lifecycle blocks occupied slots and cancellation re
     assert.deepEqual(options, { isolationLevel: "Serializable" });
     return callback({
       booking: {
-        findFirst: async ({ where }) => bookings.find((item) => item.businessId === where.businessId
-          && item.status !== "CANCELED"
-          && item.startsAt < where.startsAt.lt
-          && item.endsAt > where.endsAt.gt) || null,
+        updateMany: async ({ where, data }) => {
+          const booking = bookings.find((item) => item.id === where.id
+            && item.businessId === where.businessId
+            && where.status.in.includes(item.status));
+          if (!booking) return { count: 0 };
+          booking.status = data.status;
+          return { count: 1 };
+        },
+        findFirst: async ({ where }) => where.id
+          ? bookings.find((item) => item.id === where.id && item.businessId === where.businessId) || null
+          : bookings.find((item) => item.businessId === where.businessId
+            && item.status !== "CANCELED"
+            && item.startsAt < where.startsAt.lt
+            && item.endsAt > where.endsAt.gt) || null,
         create: async ({ data }) => {
           const booking = { id: `booking-${bookings.length + 1}`, ...data, status: "REQUESTED" };
           bookings.push(booking);
