@@ -20,7 +20,7 @@ button:disabled{opacity:.55}.primary{width:100%;margin-top:16px}.secondary{backg
 .workspace-card{display:flex;justify-content:space-between;align-items:center;gap:12px;text-align:left;width:100%;color:inherit;border:1px solid var(--tg-theme-hint-color,#ccd2da);background:var(--tg-theme-secondary-bg-color,#fff);margin:8px 0}
 .workspace-card strong,.workspace-card small{display:block}.workspace-card small{color:var(--tg-theme-hint-color,#687386);margin-top:4px}
 .topline{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:14px}
-nav{display:grid;grid-template-columns:repeat(3,1fr);gap:7px;margin:14px 0}
+nav{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:7px;margin:14px 0}
 nav button{padding:10px 5px;font-size:12px}
 nav button[aria-current="page"]{outline:2px solid var(--tg-theme-button-color,#2878d0)}
 .stats{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.stat{margin:0;padding:14px}.stat b{display:block;font-size:23px}.stat span{font-size:12px;color:var(--tg-theme-hint-color,#687386)}
@@ -42,6 +42,13 @@ nav button[aria-current="page"]{outline:2px solid var(--tg-theme-button-color,#2
 .order-status-controls{margin-top:14px;padding-top:12px;border-top:1px solid var(--tg-theme-section-separator-color,#ddd)}
 .order-status-controls select{margin-top:0}
 .order-status-controls .order-update-button{margin-top:8px}
+.payment-card{padding:16px 0}
+.payment-status-badge{display:inline-flex;align-items:center;justify-content:center;width:max-content;max-width:100%;padding:6px 10px;border:1px solid currentColor;border-radius:999px;font-size:11px;font-weight:850;letter-spacing:.04em;line-height:1.2;white-space:nowrap}
+.payment-status-pending{color:#fbbf24;background:rgba(251,191,36,.15)}
+.payment-status-verifying{color:#60a5fa;background:rgba(96,165,250,.16)}
+.payment-status-verified{color:#4ade80;background:rgba(74,222,128,.15)}
+.payment-status-failed{color:#f87171;background:rgba(248,113,113,.15)}
+.payment-status-refunded{color:#a78bfa;background:rgba(167,139,250,.15)}
 </style></head>
 <body><main>
 <header><div class="brand">SMARTBIZ</div><h1>Business workspace</h1><p>Manage your business operations securely from Telegram.</p></header>
@@ -57,7 +64,7 @@ nav button[aria-current="page"]{outline:2px solid var(--tg-theme-button-color,#2
 <section id="dashboard" class="hidden">
 <div class="panel"><div class="topline"><div><div class="muted">CURRENT BUSINESS</div><h2 id="business-name-heading">Workspace</h2><div id="business-meta" class="muted"></div></div><button id="switch-workspace" class="secondary">Switch</button></div>
 <div id="subscription-line" class="muted"></div></div>
-<nav aria-label="Business sections"><button data-view="overview" aria-current="page">Overview</button><button data-view="products">Products</button><button data-view="customers">Customers</button><button data-view="orders">Orders</button><button data-view="inventory">Inventory</button><button data-view="profile">Profile</button></nav>
+<nav aria-label="Business sections"><button data-view="overview" aria-current="page">Overview</button><button data-view="products">Products</button><button data-view="customers">Customers</button><button data-view="orders">Orders</button><button data-view="payments">Payments</button><button data-view="inventory">Inventory</button><button data-view="profile">Profile</button></nav>
 <div id="view-content"></div><p id="dashboard-message" role="status" aria-live="polite"></p>
 </section>
 <p class="muted">SmartBiz verifies your Telegram identity. Workspace access is based on active membership and role.</p>
