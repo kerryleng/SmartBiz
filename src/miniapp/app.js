@@ -129,18 +129,26 @@
       const [records, products, customers] = await Promise.all([api(base + "/orders"), api(base + "/products?status=ACTIVE"), api(base + "/customers")]);
       const form = node("form", undefined, "panel"); form.dataset.create = "order";
       form.append(node("h2", "Create an order"));
-      const productLabel = node("label", "Product"); productLabel.htmlFor = "order-product";
-      const productSelect = node("select"); productSelect.id = "order-product"; productSelect.name = "productId"; productSelect.required = true;
-      products.forEach((product) => { const option = node("option", `${product.name} · ${state.business.currency} ${product.price}`); option.value = product.id; productSelect.append(option); });
       const customerLabel = node("label", "Customer (optional)"); customerLabel.htmlFor = "order-customer";
       const customerSelect = node("select"); customerSelect.id = "order-customer"; customerSelect.name = "customerId";
       const none = node("option", "Walk-in customer"); none.value = ""; customerSelect.append(none);
       customers.forEach((customer) => { const option=node("option",customer.displayName || customer.phone || customer.id); option.value=customer.id; customerSelect.append(option); });
-      const quantityLabel = node("label", "Quantity"); quantityLabel.htmlFor = "order-quantity";
-      const quantity = node("input"); quantity.id = "order-quantity"; quantity.name = "quantity"; quantity.type = "number"; quantity.min = "0.001"; quantity.step = "0.001"; quantity.value = "1"; quantity.required = true;
+      form.append(customerLabel,customerSelect);
+      const lines = node("div");
+      const addLine = () => {
+        const row = node("div", undefined, "item");
+        const productLabel = node("label", "Product"); const productSelect = node("select"); productSelect.name = "productId"; productSelect.required = true;
+        products.forEach((product) => { const option=node("option", `${product.name} · ${state.business.currency} ${product.price}`); option.value=product.id; productSelect.append(option); });
+        const quantityLabel = node("label", "Quantity"); const quantity = node("input"); quantity.name = "quantity"; quantity.type = "number"; quantity.min = "0.001"; quantity.step = "0.001"; quantity.value = "1"; quantity.required = true;
+        productLabel.append(productSelect); quantityLabel.append(quantity);
+        row.append(productLabel,quantityLabel);
+        lines.append(row);
+      };
+      const addButton = node("button", "+ Add another item", "secondary"); addButton.type = "button"; addButton.addEventListener("click", addLine);
       const submit = node("button", "Create order", "primary"); submit.type = "submit";
       if (!products.length) { form.append(node("p", "Add an active product before creating an order.")); submit.disabled = true; }
-      form.append(productLabel,productSelect,customerLabel,customerSelect,quantityLabel,quantity,submit);
+      else addLine();
+      form.append(lines,addButton,submit);
       root.append(form, listPanel("Orders", records, (x) => x.orderNumber || x.id, (x) => `${x.status} · ${state.business.currency} ${x.total}`));
     } else if (state.view === "inventory") {
       const [records, products] = await Promise.all([api(base + "/inventory"), api(base + "/products")]);
@@ -181,17 +189,18 @@
     submit.disabled = true;
     try {
       const values = new FormData(form);
-      const payload = Object.fromEntries([...values.entries()].map(([key, value]) => [key, String(value).trim()]).filter(([, value]) => value !== ""));
+      let payload = Object.fromEntries([...values.entries()].map(([key, value]) => [key, String(value).trim()]).filter(([, value]) => value !== ""));
       const id = encodeURIComponent(state.business.businessId);
       let path;
       if (form.dataset.create === "product") path = "products";
       else if (form.dataset.create === "customer") path = "customers";
       else if (form.dataset.create === "order") {
         path = "orders";
-        const order = { items: [{ productId: payload.productId, quantity: Number(payload.quantity) }] };
-        if (payload.customerId) order.customerId = payload.customerId;
-        Object.assign(payload, order);
-        delete payload.productId; delete payload.quantity; delete payload.customerId;
+        const productIds = values.getAll("productId");
+        const quantities = values.getAll("quantity");
+        payload = { items: productIds.map((productId, index) => ({ productId, quantity: Number(quantities[index]) })) };
+        const customerId = String(values.get("customerId") || "").trim();
+        if (customerId) payload.customerId = customerId;
       } else path = "inventory/adjustments";
       if (form.dataset.create === "inventory") payload.quantityChange = Number(payload.quantityChange);
       await api(`/api/v1/businesses/${id}/${path}`, { method: "POST", body: JSON.stringify(payload) });
