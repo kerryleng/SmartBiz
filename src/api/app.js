@@ -113,6 +113,40 @@ export function createApiServer({ prisma, botToken, getTelegramStatus = () => "s
     }))
   );
 
+  // Return only businesses linked to the verified Telegram user.
+  app.get("/api/v1/me/businesses", async (request, reply) => {
+    let identity;
+    try { identity = await identityFromRequest(request); }
+    catch { return sendError(reply, 401, "unauthorized"); }
+    const user = await prisma.user.findUnique({
+      where: { telegramId: BigInt(identity.telegramId) },
+      select: {
+        memberships: {
+          where: { isActive: true, business: { isActive: true } },
+          select: {
+            role: true,
+            business: {
+              select: {
+                id: true, name: true, type: true, currency: true,
+                subscription: { select: { status: true, plan: { select: { code: true, name: true } } } },
+              },
+            },
+          },
+          orderBy: { createdAt: "asc" },
+        },
+      },
+    });
+    return (user?.memberships ?? []).map(({ role, business }) => ({
+      businessId: business.id, name: business.name, type: business.type,
+      currency: business.currency, role,
+      subscription: business.subscription ? {
+        status: business.subscription.status,
+        planCode: business.subscription.plan?.code ?? null,
+        planName: business.subscription.plan?.name ?? null,
+      } : null,
+    }));
+  });
+
   // Merchant onboarding creates the owner and tenant atomically. The plan is server-selected.
   app.post("/api/v1/onboarding", async (request, reply) => {
     let identity;
