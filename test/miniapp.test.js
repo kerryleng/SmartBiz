@@ -9,7 +9,7 @@ function signedData(token) {
     user: JSON.stringify({ id: 123456, first_name: "Test" }),
   });
   const data = [...params.entries()].sort(([a], [b]) => a.localeCompare(b))
-    .map(([key, value]) => `${key}=${value}`).join("\\n");
+    .map(([key, value]) => `${key}=${value}`).join("\n");
   const secret = createHmac("sha256", "WebAppData").update(token).digest();
   params.set("hash", createHmac("sha256", secret).update(data).digest("hex"));
   return params.toString();
@@ -32,7 +32,7 @@ test("serves Mini App client which sends Telegram initData in authorization head
   const response = await app.inject({ method: "GET", url: "/app.js" });
   assert.equal(response.statusCode, 200);
   assert.match(response.headers["content-type"], /javascript/);
-  assert.match(response.body, /Authorization: `tma \\\${initData}`/);
+  assert.ok(response.body.includes("Authorization: `tma ${state.initData}`"));
   assert.match(response.body, /POST.*api\\/v1\\/onboarding/s);
   assert.doesNotMatch(response.body, /telegramId\\s*:/);
   await app.close();
