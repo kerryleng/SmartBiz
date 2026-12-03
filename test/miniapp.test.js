@@ -1,16 +1,29 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { createHmac } from "node:crypto";
 import { createApiServer } from "../src/api/app.js";
+
+function signedData(token) {
+  const params = new URLSearchParams({
+    auth_date: String(Math.floor(Date.now() / 1000)),
+    user: JSON.stringify({ id: 123456, first_name: "Test" }),
+  });
+  const data = [...params.entries()].sort(([a], [b]) => a.localeCompare(b))
+    .map(([key, value]) => `${key}=${value}`).join("\\n");
+  const secret = createHmac("sha256", "WebAppData").update(token).digest();
+  params.set("hash", createHmac("sha256", secret).update(data).digest("hex"));
+  return params.toString();
+}
 
 test("serves Telegram Mini App shell with security and cache headers", async () => {
   const app = createApiServer({ prisma: {}, botToken: "miniapp-test-token" });
   const response = await app.inject({ method: "GET", url: "/app" });
   assert.equal(response.statusCode, 200);
-  assert.match(response.headers["content-type"], /text\/html/);
+  assert.match(response.headers["content-type"], /text\\/html/);
   assert.equal(response.headers["cache-control"], "no-store");
-  assert.match(response.headers["content-security-policy"], /https:\/\/telegram\.org/);
+  assert.match(response.headers["content-security-policy"], /https:\\/\\/telegram\\.org/);
   assert.match(response.body, /id="onboarding-form"/);
-  assert.match(response.body, /telegram-web-app\.js/);
+  assert.match(response.body, /telegram-web-app\\.js/);
   await app.close();
 });
 
@@ -19,8 +32,41 @@ test("serves Mini App client which sends Telegram initData in authorization head
   const response = await app.inject({ method: "GET", url: "/app.js" });
   assert.equal(response.statusCode, 200);
   assert.match(response.headers["content-type"], /javascript/);
-  assert.match(response.body, /Authorization: `tma \${initData}`/);
-  assert.match(response.body, /POST.*api\/v1\/onboarding/s);
-  assert.doesNotMatch(response.body, /telegramId\s*:/);
+  assert.match(response.body, /Authorization: `tma \\\${initData}`/);
+  assert.match(response.body, /POST.*api\\/v1\\/onboarding/s);
+  assert.doesNotMatch(response.body, /telegramId\\s*:/);
+  await app.close();
+});
+
+test("business discovery returns only active memberships for verified Telegram identity", async () => {
+  let query;
+  const prisma = {
+    user: { findUnique: async (args) => {
+      query = args;
+      return { memberships: [{ role: "OWNER", business: {
+        id: "biz-a", name: "Merchant A", type: "RESTAURANT", currency: "USD",
+        subscription: { status: "ACTIVE", plan: { code: "FREE", name: "Free" } },
+      } }] };
+    } },
+  };
+  const app = createApiServer({ prisma, botToken: "miniapp-test-token" });
+  const response = await app.inject({
+    method: "GET", url: "/api/v1/me/businesses",
+    headers: { authorization: `tma ${signedData("miniapp-test-token")}` },
+  });
+  assert.equal(response.statusCode, 200);
+  assert.deepEqual(response.json(), [{
+    businessId: "biz-a", name: "Merchant A", type: "RESTAURANT", currency: "USD",
+    role: "OWNER", subscription: { status: "ACTIVE", planCode: "FREE", planName: "Free" },
+  }]);
+  assert.equal(query.where.telegramId, 123456n);
+  assert.deepEqual(query.select.memberships.where, { isActive: true, business: { isActive: true } });
+  await app.close();
+});
+
+test("business discovery rejects unauthenticated requests", async () => {
+  const app = createApiServer({ prisma: {}, botToken: "miniapp-test-token" });
+  const response = await app.inject({ method: "GET", url: "/api/v1/me/businesses" });
+  assert.equal(response.statusCode, 401);
   await app.close();
 });
