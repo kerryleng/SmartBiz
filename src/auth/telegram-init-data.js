@@ -19,7 +19,8 @@ export function verifyTelegramInitData(initData, botToken, {
 
   const params = new URLSearchParams(initData);
   const entries = [...params.entries()];
-  if (entries.length !== params.size) throw new TelegramAuthError();
+  const keys = entries.map(([key]) => key);
+  if (new Set(keys).size !== keys.length) throw new TelegramAuthError();
 
   const hashes = params.getAll("hash");
   if (hashes.length !== 1 || !/^[a-f0-9]{64}$/i.test(hashes[0])) {
