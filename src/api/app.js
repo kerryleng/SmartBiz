@@ -2326,7 +2326,7 @@ export function createApiServer({
       return sendError(reply, 402, "plan_limit_reached", { limit: "customers", value: customerLimit, action: "upgrade_plan" });
     }
     const marketingOptIn = body.marketingOptIn === true;
-    return reply.code(201).send(await prisma.customer.create({
+    const customer = await prisma.customer.create({
       data: {
         ...body, businessId: context.businessId, marketingOptIn,
         marketingConsentUpdatedAt: marketingOptIn ? new Date() : null,
