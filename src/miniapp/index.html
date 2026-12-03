@@ -301,82 +301,130 @@ label{font-size:12px}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{scroll-behavior:auto!important;transition:none!important;animation:none!important}}
 
 
-/* V3 mobile polish: keep all primary destinations visible and reduce dashboard chrome */
-#primary-nav{
-  display:grid;
-  grid-template-columns:repeat(4,minmax(0,1fr));
-  gap:6px;
-  width:100%;
-  max-width:100%;
-  overflow:visible;
-  padding:3px 0 8px;
-  margin:8px 0 6px;
+
+
+/* SmartBiz color system — vibrant accents with calm, readable surfaces */
+:root{
+  --sb-blue:#3478f6;
+  --sb-violet:#8056d9;
+  --sb-teal:#0d9b8a;
+  --sb-orange:#e58a32;
+  --sb-pink:#d95d91;
+  --sb-green:#249b63;
+  --sb-blue-soft:color-mix(in srgb,#3478f6 11%,var(--tg-theme-bg-color,#fff));
+  --sb-violet-soft:color-mix(in srgb,#8056d9 11%,var(--tg-theme-bg-color,#fff));
+  --sb-teal-soft:color-mix(in srgb,#0d9b8a 11%,var(--tg-theme-bg-color,#fff));
+  --sb-orange-soft:color-mix(in srgb,#e58a32 13%,var(--tg-theme-bg-color,#fff));
 }
-#primary-nav button{
-  min-width:0;
-  width:100%;
-  flex:initial;
-  white-space:normal;
-  overflow-wrap:anywhere;
-  text-align:center;
-  padding:9px 3px;
-  min-height:42px;
-  font-size:clamp(10px,2.9vw,12px);
-  line-height:1.2;
+.brand{color:var(--sb-blue)}
+#primary-nav button{transition:background-color .18s ease,border-color .18s ease,color .18s ease}
+#primary-nav button[data-group="home"]{--nav-accent:var(--sb-blue);--nav-soft:var(--sb-blue-soft)}
+#primary-nav button[data-group="manage"]{--nav-accent:var(--sb-teal);--nav-soft:var(--sb-teal-soft)}
+#primary-nav button[data-group="customers"]{--nav-accent:var(--sb-violet);--nav-soft:var(--sb-violet-soft)}
+#primary-nav button[data-group="more"]{--nav-accent:var(--sb-orange);--nav-soft:var(--sb-orange-soft)}
+#primary-nav button[aria-current="page"]{background:var(--nav-soft);border-color:color-mix(in srgb,var(--nav-accent) 42%,transparent);color:var(--nav-accent);font-weight:700}
+#primary-nav button:active{filter:brightness(.97)}
+.home-hero{background:linear-gradient(125deg,color-mix(in srgb,var(--sb-blue) 14%,var(--sb-card)),color-mix(in srgb,var(--sb-violet) 10%,var(--sb-card)));border-color:color-mix(in srgb,var(--sb-blue) 22%,var(--sb-border))}
+.stat:nth-child(4n+1){background:linear-gradient(145deg,var(--sb-blue-soft),var(--sb-card));border-color:color-mix(in srgb,var(--sb-blue) 25%,var(--sb-border))}
+.stat:nth-child(4n+2){background:linear-gradient(145deg,var(--sb-teal-soft),var(--sb-card));border-color:color-mix(in srgb,var(--sb-teal) 25%,var(--sb-border))}
+.stat:nth-child(4n+3){background:linear-gradient(145deg,var(--sb-violet-soft),var(--sb-card));border-color:color-mix(in srgb,var(--sb-violet) 25%,var(--sb-border))}
+.stat:nth-child(4n){background:linear-gradient(145deg,var(--sb-orange-soft),var(--sb-card));border-color:color-mix(in srgb,var(--sb-orange) 28%,var(--sb-border))}
+.stat b{color:var(--tg-theme-text-color,#17202a)}
+.smart-ai-panel{background:linear-gradient(135deg,color-mix(in srgb,var(--sb-violet) 12%,var(--sb-card)),color-mix(in srgb,var(--sb-blue) 9%,var(--sb-card)));border:1px solid color-mix(in srgb,var(--sb-violet) 24%,var(--sb-border))}
+.smart-review-panel{background:linear-gradient(135deg,var(--sb-teal-soft),var(--sb-card));border-color:color-mix(in srgb,var(--sb-teal) 22%,var(--sb-border))}
+.booking-calendar-header{background:linear-gradient(120deg,var(--sb-blue-soft),var(--sb-teal-soft))}
+#new-workspace{background:linear-gradient(110deg,var(--sb-blue),#5a65d8);color:#fff;border-color:transparent}
+button.primary{background:linear-gradient(110deg,var(--sb-blue),#5a65d8);border-color:transparent;color:#fff}
+button.secondary{border-color:var(--sb-border)}
+button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:2px solid var(--sb-blue);outline-offset:2px}
+.workspace-card{border-left:3px solid color-mix(in srgb,var(--sb-blue) 65%,transparent)}
+@media(prefers-reduced-motion:reduce){#primary-nav button{transition:none}}
+
+/* SmartBiz merchant mobile UX v4 — consolidated final layout layer */
+:root{
+  --sb-radius:16px;
+  --sb-radius-sm:12px;
+  --sb-gap:12px;
+  --sb-border:color-mix(in srgb,var(--tg-theme-hint-color,#8993a2) 24%,transparent);
+  --sb-card:var(--tg-theme-secondary-bg-color,#fff);
+  --sb-accent:var(--tg-theme-button-color,#2878d0);
 }
-#section-nav{
-  display:flex;
-  flex-wrap:nowrap;
-  overflow-x:auto;
-  overscroll-behavior-x:contain;
-  padding:0 0 7px;
-  margin:0 0 10px;
-}
-#section-nav button{flex:0 0 auto}
-#dashboard>.panel:first-child{position:relative}
-#dashboard>.panel:first-child .topline{display:grid;grid-template-columns:minmax(0,1fr);gap:10px}
-#dashboard>.panel:first-child .top-actions{
-  display:grid;
-  grid-template-columns:repeat(3,minmax(0,1fr));
-  gap:7px;
-  width:100%;
-}
-#dashboard>.panel:first-child .top-actions button,
-#dashboard>.panel:first-child .top-actions select{
-  width:100%;
-  min-width:0;
-  min-height:40px;
-  padding:8px 5px;
-  font-size:11px;
-}
-#business-name-heading{font-size:19px;line-height:1.25}
-#business-meta{font-size:11px}
-#subscription-line{font-size:11px}
+body{font-size:14px;line-height:1.5;-webkit-text-size-adjust:100%}
+main{width:min(100% - 24px,640px);padding:14px 0 calc(28px + env(safe-area-inset-bottom))}
+header{margin:0 0 14px}
+.brand{font-size:10px;letter-spacing:.16em}
+header h1{font-size:22px;line-height:1.25;margin:4px 0}
+header>p{font-size:12px;margin:5px 0 0}
+.panel,.stat,.workspace-card{border:1px solid var(--sb-border);border-radius:var(--sb-radius);box-shadow:0 4px 16px rgba(0,0,0,.045)}
+.panel{padding:15px;margin-bottom:11px}
+h2{font-size:16px;line-height:1.35}
+p{line-height:1.5}
+button{min-height:42px;border-radius:var(--sb-radius-sm);font-size:13px;touch-action:manipulation}
+input,select,textarea{min-height:44px;border-radius:var(--sb-radius-sm);font-size:14px}
+label{margin:11px 0 5px}
 #workspace-picker{padding:16px}
-#workspace-picker>h2{margin:2px 0 12px}
-.workspace-card{
-  min-height:70px;
-  margin:8px 0;
-  padding:14px;
-  border-radius:14px;
-}
-#new-workspace{width:100%;margin-top:10px}
+#workspace-picker>h2{margin:0 0 12px}
+.workspace-card{min-height:68px;padding:13px 14px;margin:8px 0;background:var(--sb-card)}
+.workspace-card strong{font-size:14px;line-height:1.35}
+.workspace-card small{font-size:10px;line-height:1.4}
+#new-workspace{margin-top:10px;min-height:46px}
+#dashboard>.panel:first-child{padding:13px 14px}
+#dashboard>.panel:first-child .topline{display:grid;grid-template-columns:minmax(0,1fr);gap:10px;margin:0}
+#business-name-heading{font-size:18px;line-height:1.3;margin:3px 0}
+#business-meta,#subscription-line{font-size:10px;line-height:1.45}
+#subscription-line{margin-top:9px;padding-top:8px;border-top:1px solid var(--sb-border)}
+.top-actions{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px;width:100%}
+.top-actions button,.top-actions select{width:100%;min-width:0;min-height:40px;padding:7px 5px;font-size:11px}
+#language-selector{min-width:0}
+#primary-nav{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;margin:11px 0 8px;padding:0;overflow:visible}
+#primary-nav button{min-width:0;width:100%;min-height:42px;padding:8px 2px;border:1px solid var(--sb-border);border-radius:12px;background:var(--sb-card);font-size:11px;line-height:1.2;white-space:normal;overflow-wrap:anywhere;color:var(--tg-theme-text-color,#17202a)}
+#primary-nav button[aria-current="page"]{background:color-mix(in srgb,var(--sb-accent) 13%,var(--sb-card));border-color:color-mix(in srgb,var(--sb-accent) 50%,transparent);color:var(--sb-accent);outline:0}
+#section-nav{display:flex;flex-wrap:nowrap;gap:7px;overflow-x:auto;overscroll-behavior-x:contain;margin:0 0 10px;padding:0 0 6px;scrollbar-width:none}
+#section-nav button{flex:0 0 auto;min-height:35px;padding:7px 11px;font-size:11px}
+#view-content>.panel{margin-bottom:10px}
+#view-content .panel>h2{margin-bottom:10px}
+.panel-heading-row{gap:8px;margin-bottom:10px}
+.icon-button{width:38px;height:38px;min-width:38px;min-height:38px;font-size:23px}
 .home-hero{padding:14px}
-.home-hero h2{font-size:18px}
-.home-kpis{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
-.home-kpis .stat{min-width:0}
-.panel{scroll-margin-top:12px}
+.home-hero h2{font-size:17px;line-height:1.35;margin:2px 0 5px}
+.home-hero p{font-size:11px;margin:5px 0}
+.home-kpis,.stats{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-bottom:10px}
+.stat{padding:12px;min-width:0;border-radius:14px}
+.stat b{font-size:clamp(18px,5vw,22px);line-height:1.25;overflow-wrap:anywhere}
+.stat span{font-size:10px;line-height:1.4}
+.home-quick-grid{gap:8px}
+.home-task{min-height:58px;padding:10px;border-radius:12px}
+.home-task b,.home-task strong{font-size:12px}
+.home-task small{font-size:10px}
+.smart-review-panel,.smart-ai-panel,.booking-intelligence-panel{border-radius:var(--sb-radius);box-shadow:none}
+.smart-review-header{display:block}
+.smart-review-header select{width:100%;margin-top:7px}
+.review-kpis,.booking-intelligence-kpis{gap:7px}
+.review-stat,.booking-intelligence-stat{padding:10px;border-radius:12px}
+.smart-ai-panel{padding:14px}
+.booking-calendar-header{padding:14px 14px 9px}
+.booking-day-strip{padding:7px 10px;gap:4px}
+.booking-list{padding:0 13px 13px}
+.booking-appointment{grid-template-columns:55px minmax(0,1fr);gap:8px}
+.order-card,.payment-card,.crm-customer{padding:13px 0}
+.analytics-controls{grid-template-columns:minmax(0,1fr) 120px;gap:8px}
+.analytics-grid{gap:8px}
+#dashboard-message{font-size:11px;margin:7px 2px}
 @media(min-width:520px){
+  main{padding-top:20px}
   #dashboard>.panel:first-child .topline{grid-template-columns:minmax(0,1fr) auto;align-items:center}
-  #dashboard>.panel:first-child .top-actions{display:flex;width:auto}
-  #dashboard>.panel:first-child .top-actions button,
-  #dashboard>.panel:first-child .top-actions select{width:auto;min-width:78px}
-  #primary-nav{grid-template-columns:repeat(4,minmax(0,1fr))}
+  .top-actions{display:flex;width:auto}
+  .top-actions button,.top-actions select{width:auto;min-width:76px}
 }
 @media(max-width:360px){
+  main{width:calc(100% - 20px)}
   #primary-nav{gap:4px}
-  #primary-nav button{font-size:10px;padding:8px 2px}
+  #primary-nav button{font-size:10px;padding:7px 1px}
+  .panel{padding:12px}
+  .top-actions{gap:5px}
+  .top-actions button,.top-actions select{font-size:10px}
 }
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{scroll-behavior:auto!important;transition:none!important;animation:none!important}}
 
 </style></head>
 <body><main>
