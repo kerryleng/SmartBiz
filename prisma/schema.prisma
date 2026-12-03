@@ -973,6 +973,7 @@ model BusinessNotification {
   businessId String
   userId     String
   eventType  String
+  sourceEventKey String
   title      String
   body       String   @db.Text
   metadata   Json?
@@ -983,6 +984,7 @@ model BusinessNotification {
   user     User     @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@unique([businessId, id])
+  @@unique([businessId, userId, sourceEventKey])
   @@index([businessId, userId, readAt, createdAt])
 }
 
