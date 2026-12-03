@@ -91,6 +91,118 @@
       const welcome = node("section", undefined, "panel");
       welcome.append(node("h2", `Welcome to ${profile.name}`), node("p", "Sales total includes completed orders only. Inventory alerts use each item's configured low-stock threshold."));
       root.append(welcome);
+    } else if (state.view === "analytics") {
+      const controls = node("section", undefined, "panel analytics-controls");
+      const title = node("h2", "Revenue & retention analytics");
+      const periodLabel = node("label", "Reporting period");
+      periodLabel.htmlFor = "analytics-period";
+      const period = node("select"); period.id = "analytics-period";
+      [[7, "Last 7 days"], [30, "Last 30 days"], [90, "Last 90 days"]].forEach(([value, label]) => {
+        const option = node("option", label); option.value = String(value); period.append(option);
+      });
+      period.value = "30";
+      controls.append(title,periodLabel,period);
+      const content = node("div");
+      root.append(controls,content);
+
+      const amount = (currency, value) => `${currency} ${Number(value || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+      const percent = (value) => `${Number(value || 0).toFixed(1)}%`;
+      const metricCard = (value, label) => {
+        const card = node("div", undefined, "stat");
+        card.append(node("b", value), node("span", label));
+        return card;
+      };
+      async function loadAnalytics(days) {
+        content.replaceChildren(node("section", "Loading analytics…", "panel"));
+        const data = await api(base + `/analytics/overview?days=${encodeURIComponent(days)}`);
+        content.replaceChildren();
+        const topStats = node("div", undefined, "stats analytics-kpis");
+        topStats.append(
+          metricCard(data.customers.purchasingCustomers, "Customers who purchased"),
+          metricCard(percent(data.customers.repeatPurchaseRate), "Repeat purchase rate"),
+          metricCard(data.customers.firstTimeBuyers, "First-time buyers"),
+          metricCard(data.campaigns.sentCount, "Campaign messages sent"),
+          metricCard(data.loyalty.activeMembers, "Active loyalty members"),
+        );
+        content.append(topStats);
+
+        const revenuePanel = node("section", undefined, "panel");
+        revenuePanel.append(node("h2", "Completed-order revenue"));
+        revenuePanel.append(node("p", "Only completed orders are counted. USD and KHR are kept separate; no currency conversion is applied."));
+        if (!data.revenueByCurrency.length) {
+          revenuePanel.append(node("p", "No completed sales in this reporting period."));
+        }
+        data.revenueByCurrency.forEach((row) => {
+          const card = node("article", undefined, "analytics-currency");
+          card.append(node("h3", row.currency));
+          const metrics = node("div", undefined, "analytics-grid");
+          metrics.append(
+            metricCard(amount(row.currency,row.revenue), "Revenue in period"),
+            metricCard(row.orderCount, "Completed orders"),
+            metricCard(amount(row.currency,row.averageOrderValue), "Average order value"),
+            metricCard(row.revenueChangePercent === null ? "—" : percent(row.revenueChangePercent), "Change vs previous period"),
+            metricCard(amount(row.currency,row.lifetimeRevenue), "Lifetime sales"),
+            metricCard(amount(row.currency,row.averageLifetimeCustomerValue), "Average customer lifetime value"),
+          );
+          card.append(metrics);
+          revenuePanel.append(card);
+        });
+        content.append(revenuePanel);
+
+        const retentionPanel = node("section", undefined, "panel");
+        retentionPanel.append(node("h2", "Customer retention"));
+        const retentionStats = node("div", undefined, "analytics-grid");
+        retentionStats.append(
+          metricCard(data.customers.totalCustomers, "Total customers"),
+          metricCard(data.customers.purchasingCustomers, "Customers purchasing in period"),
+          metricCard(data.customers.repeatPurchasers, "Repeat purchasers in period"),
+          metricCard(percent(data.customers.repeatPurchaseRate), "Repeat purchase rate"),
+          metricCard(data.customers.firstTimeBuyers, "First-time buyers in period"),
+          metricCard(percent(data.customers.firstTimeBuyerRate), "First-time buyer share"),
+        );
+        retentionPanel.append(retentionStats);
+        retentionPanel.append(node("p", "Repeat purchasers are customers with at least two completed orders during the selected period. First-time buyers are customers whose first-ever completed order occurred during the period."));
+        content.append(retentionPanel);
+
+        const campaignPanel = node("section", undefined, "panel");
+        campaignPanel.append(node("h2", "Campaign performance"));
+        const campaignStats = node("div", undefined, "analytics-grid");
+        campaignStats.append(
+          metricCard(data.campaigns.campaignCount, "Campaign deliveries started"),
+          metricCard(data.campaigns.audienceCount, "Recipients targeted"),
+          metricCard(data.campaigns.sentCount, "Messages sent"),
+          metricCard(data.campaigns.failedCount, "Failed"),
+          metricCard(data.campaigns.skippedCount, "Skipped"),
+          metricCard(percent(data.campaigns.deliveryRate), "Delivery rate"),
+        );
+        campaignPanel.append(campaignStats);
+        const attributionNotice = node("p", data.campaigns.revenueAttributionNote);
+        attributionNotice.className = "analytics-note";
+        campaignPanel.append(attributionNotice);
+        content.append(campaignPanel);
+
+        const loyaltyPanel = node("section", undefined, "panel");
+        loyaltyPanel.append(node("h2", "Loyalty engagement"));
+        const loyaltyStats = node("div", undefined, "analytics-grid");
+        loyaltyStats.append(
+          metricCard(data.loyalty.memberCount, "Loyalty members"),
+          metricCard(data.loyalty.activeMembers, "Members active in period"),
+          metricCard(Number(data.loyalty.outstandingPoints).toLocaleString(), "Outstanding points"),
+          metricCard(Number(data.loyalty.pointsEarned).toLocaleString(), "Points earned"),
+          metricCard(Number(data.loyalty.pointsRedeemed).toLocaleString(), "Points redeemed"),
+          metricCard(Number(data.loyalty.pointsAdjustedNet).toLocaleString(), "Net manual adjustments"),
+        );
+        loyaltyPanel.append(loyaltyStats);
+        content.append(loyaltyPanel);
+
+        const footnote = node("p", `Reporting window: ${new Date(data.periodStart).toLocaleDateString()}–${new Date(data.periodEnd).toLocaleDateString()}. Revenue attribution is not reported until campaign clicks and resulting orders can be reliably connected.`);
+        footnote.className = "analytics-footnote";
+        content.append(footnote);
+      }
+      period.addEventListener("change", () => {
+        loadAnalytics(Number(period.value)).catch((error) => message(error.message, "error"));
+      });
+      await loadAnalytics(30);
     } else if (state.view === "products") {
       const records = await api(base + "/products");
       const form = node("form", undefined, "panel");
