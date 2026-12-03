@@ -55,6 +55,7 @@ jobs:
           node --check src/auth/telegram-init-data.js
           node --check src/api/app.js
           node --check test/business-operations-api.test.js
+          node --check test/merchant-workflows.integration.test.js
       - name: Validate Prisma schema
         run: npx prisma validate
       - name: Generate Prisma Client
@@ -76,7 +77,9 @@ jobs:
           fi
       - name: Apply migration to disposable PostgreSQL
         run: npx prisma migrate deploy
-      - name: Run tenant isolation integration tests
+      - name: Seed disposable integration database
+        run: npm run db:seed
+      - name: Run tenant isolation and merchant workflow integration tests
         run: npm run test:integration
       - name: Audit dependencies
         run: npm audit --json > npm-audit.json || true
