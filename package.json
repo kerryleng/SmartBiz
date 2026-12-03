@@ -12,7 +12,7 @@
     "db:migrate:dev": "prisma migrate dev",
     "db:seed": "node prisma/seed.js",
     "test": "node --test test/tenant-context.test.js test/telegram-init-data.test.js test/api-auth.test.js test/business-operations-api.test.js",
-    "test:integration": "node --test test/tenant-isolation.integration.test.js",
+    "test:integration": "node --test test/tenant-isolation.integration.test.js test/merchant-workflows.integration.test.js",
     "db:migrate:deploy": "prisma migrate deploy"
   },
   "engines": {
