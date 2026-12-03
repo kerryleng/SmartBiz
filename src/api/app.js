@@ -373,8 +373,23 @@ export function createApiServer({ prisma, botToken, getTelegramStatus = () => "s
     }).strict(), request.query);
     if (!query) return sendError(reply, 400, "invalid_query");
 
+    const purchaseGroups = await prisma.order.groupBy({
+      by: ["customerId"],
+      where: { businessId: context.businessId, status: "COMPLETED", customerId: { not: null } },
+      _sum: { total: true },
+      _count: { _all: true },
+      _max: { createdAt: true },
+    });
+    const purchasedCustomerIds = purchaseGroups.map((group) => group.customerId);
+    const segmentCustomerIds = query.segment === "ALL" ? null
+      : query.segment === "NO_PURCHASE"
+        ? { notIn: purchasedCustomerIds }
+        : { in: purchaseGroups
+          .filter((group) => crmSegment(group._count?._all ?? 0, group._max?.createdAt) === query.segment)
+          .map((group) => group.customerId) };
     const customerWhere = {
       businessId: context.businessId,
+      ...(segmentCustomerIds ? { id: segmentCustomerIds } : {}),
       ...(query.search ? { OR: [
         { displayName: { contains: query.search, mode: "insensitive" } },
         { firstName: { contains: query.search, mode: "insensitive" } },
@@ -383,31 +398,22 @@ export function createApiServer({ prisma, botToken, getTelegramStatus = () => "s
         { email: { contains: query.search, mode: "insensitive" } },
       ] } : {}),
     };
-    const [customers, purchaseGroups] = await Promise.all([
-      prisma.customer.findMany({
-        where: customerWhere,
-        take: query.limit,
-        orderBy: { createdAt: "desc" },
-        include: {
-          orders: {
-            where: { businessId: context.businessId, status: "COMPLETED" },
-            take: 5,
-            orderBy: { createdAt: "desc" },
-            select: {
-              id: true, orderNumber: true, total: true, currency: true, createdAt: true,
-              items: { select: { productName: true, quantity: true } },
-            },
+    const customers = await prisma.customer.findMany({
+      where: customerWhere,
+      take: query.limit,
+      orderBy: { createdAt: "desc" },
+      include: {
+        orders: {
+          where: { businessId: context.businessId, status: "COMPLETED" },
+          take: 5,
+          orderBy: { createdAt: "desc" },
+          select: {
+            id: true, orderNumber: true, total: true, currency: true, createdAt: true,
+            items: { select: { productName: true, quantity: true } },
           },
         },
-      }),
-      prisma.order.groupBy({
-        by: ["customerId"],
-        where: { businessId: context.businessId, status: "COMPLETED", customerId: { not: null } },
-        _sum: { total: true },
-        _count: { _all: true },
-        _max: { createdAt: true },
-      }),
-    ]);
+      },
+    });
 
     const purchasesByCustomer = new Map(purchaseGroups.map((group) => [group.customerId, group]));
     const now = Date.now();
@@ -436,7 +442,7 @@ export function createApiServer({ prisma, botToken, getTelegramStatus = () => "s
         recentPurchases: customer.orders,
       };
     });
-    return records.filter((record) => query.segment === "ALL" || record.segment === query.segment);
+    return records;
   }));
 
   app.get("/api/v1/businesses/:businessId/customers", tenantRoute(roles.read, async ({ context, request, reply }) => {
