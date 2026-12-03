@@ -46,7 +46,11 @@
     "Awaiting confirmation":"រង់ចាំការបញ្ជាក់","Completed appointments":"ការណាត់ជួបដែលបានបញ្ចប់",
     "Upcoming bookings":"ការកក់នាពេលខាងមុខ","Most requested services":"សេវាកម្មដែលមានអ្នកស្នើច្រើន",
     "Peak booking patterns":"ពេលវេលាកក់ដែលមានតម្រូវការខ្ពស់","Smart AI recommendations":"ការណែនាំឆ្លាតវៃ",
-    "Start with the basics.":"ចាប់ផ្តើមពីព័ត៌មានមូលដ្ឋាន។"
+    "Start with the basics.":"ចាប់ផ្តើមពីព័ត៌មានមូលដ្ឋាន។",
+    "Please open SmartBiz from your Telegram bot to continue.":"សូមបើក SmartBiz តាមរយៈ Telegram bot របស់អ្នក ដើម្បីបន្ត។",
+    "Creating your workspace…":"កំពុងបង្កើតកន្លែងគ្រប់គ្រងអាជីវកម្ម…",
+    "Workspace created. Loading your businesses…":"បានបង្កើតកន្លែងគ្រប់គ្រងរួចរាល់។ កំពុងផ្ទុកអាជីវកម្មរបស់អ្នក…",
+    "Select a business":"ជ្រើសរើសអាជីវកម្ម","Back":"ត្រឡប់ក្រោយ","Create another business":"បង្កើតអាជីវកម្មមួយទៀត"
   };
   const t = (value) => state.language === "km" && typeof value === "string"
     ? (translations[value] || value) : value;
@@ -232,6 +236,18 @@
     if (headerDescription) headerDescription.textContent = t("Manage your business operations securely from Telegram.");
     const loading = $("loading");
     if (loading) loading.textContent = t("Connecting securely to SmartBiz…");
+    const onboardingCopy = {
+      "workspace-picker h2": "Select a business", "onboarding h2": "Create your workspace",
+      "onboarding .muted": "Start with the basics. You can add products, customers and staff after creating your workspace.",
+      "back-picker": "Back", "submit-button": "Create free workspace",
+      "new-workspace": "+ Create another business"
+    };
+    Object.entries(onboardingCopy).forEach(([selector, value]) => {
+      const element = document.querySelector("#" + selector.replace(" ", " #"));
+      if (element) element.textContent = t(value);
+    });
+    const labels = { "business-name":"Business name", "business-type":"Business type", "business-phone":"Phone (optional)", "business-currency":"Default currency" };
+    Object.entries(labels).forEach(([id, value]) => { const label = document.querySelector(`label[for="${id}"]`); if (label) label.textContent = t(value); });
     renderNavigation(state.navGroup || "home", state.view);
   }
 
@@ -2608,6 +2624,8 @@
     setView(button.dataset.group === "sales" && ["SERVICE", "CLINIC"].includes(state.business?.type)
       ? "bookings" : defaultViews[button.dataset.group] || "overview")));
   $("settings-nav").addEventListener("click", () => setView("billing"));
+  $("language-selector").addEventListener("change", (event) => changeLanguage(event.target.value));
+
 
   if (!state.initData) {
     show("loading");
