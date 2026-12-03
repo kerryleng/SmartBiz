@@ -4,6 +4,7 @@ import { createHmac } from "node:crypto";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "../src/generated/prisma/client.js";
 import { createApiServer } from "../src/api/app.js";
+import { createCustomerRetentionRunner } from "../src/services/customer-retention.js";
 
 const token = "merchant-workflow-integration-test-token";
 const adapter = new PrismaPg({ connectionString: process.env.DATABASE_URL });
@@ -29,16 +30,24 @@ test("merchant onboarding and tenant workflows persist safely in PostgreSQL", as
   const otherHeaders = authHeaders(otherOwnerId, "Other");
   const staffHeaders = authHeaders(staffId, "Staff");
   const sentTelegramMessages = [];
+  const mockTelegramSender = async (chatId, message, extra) => {
+    sentTelegramMessages.push({ chatId, message, extra });
+    return { message_id: 7001 + sentTelegramMessages.length };
+  };
+  const retentionRunner = createCustomerRetentionRunner({
+    prisma, sendTelegramMessage: mockTelegramSender,
+    getTelegramStatus: () => "running",
+    trackingBaseUrl: "https://smartbiz-staging.onrender.com",
+    logger: { error: () => {} },
+  });
   const app = createApiServer({
     prisma,
     botToken: token,
     getTelegramStatus: () => "running",
     getTelegramBotUsername: () => "SmartBizIntegrationBot",
     trackingBaseUrl: "https://smartbiz-staging.onrender.com",
-    sendTelegramMessage: async (chatId, message, extra) => {
-      sentTelegramMessages.push({ chatId, message, extra });
-      return { message_id: 7001 + sentTelegramMessages.length };
-    },
+    sendTelegramMessage: mockTelegramSender,
+    runRetentionAutomation: retentionRunner.runAutomationById,
   });
   const createdBusinessIds = [];
 
