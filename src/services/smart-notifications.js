@@ -80,8 +80,14 @@ export function createSmartNotificationRunner({ prisma, sendTelegramMessage = nu
         });
       }
 
-      if (preference?.telegramEnabled && sendTelegramMessage) {
-        if (isQuietNow(preference.quietHoursStart, preference.quietHoursEnd)) continue;
+      if (preference?.telegramEnabled) {
+        const subscription = business.subscription;
+        const activeSubscription = subscription && ["ACTIVE", "TRIALING"].includes(subscription.status)
+          && (!subscription.currentPeriodEnd || new Date(subscription.currentPeriodEnd).getTime() > Date.now());
+        const features = subscription?.plan?.entitlements?.featureFlags || [];
+        if (!activeSubscription || !features.includes("telegram_notifications")) continue;
+        if (!sendTelegramMessage) { deliveryFailed = true; continue; }
+        if (isQuietNow(preference.quietHoursStart, preference.quietHoursEnd, new Date(), business.timezone || "Asia/Phnom_Penh")) continue;
         try {
           const text = [
             "🔔 SmartBiz · " + business.name,
