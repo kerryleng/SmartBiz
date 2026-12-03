@@ -177,3 +177,40 @@ test("customer creation assigns tenant on server and rejects staff role", async 
   assert.equal(denied.statusCode, 403);
   await staffApp.close();
 });
+
+test("expired billing period blocks tenant API even if status says ACTIVE", async () => {
+  const prisma = basePrisma();
+  prisma.subscription.findUnique = async () => ({
+    status: "ACTIVE",
+    currentPeriodEnd: new Date("2020-01-01T00:00:00.000Z"),
+    plan: { id: "plan-free", code: "FREE", name: "Free", entitlements: { tier: "FREE", featureFlags: [], limits: {} } },
+  });
+  const app = createApiServer({ prisma, botToken: token });
+  const response = await app.inject({
+    method: "GET", url: "/api/v1/businesses/tenant-one/context", headers,
+  });
+  assert.equal(response.statusCode, 402);
+  assert.equal(response.json().details.status, "EXPIRED");
+  await app.close();
+});
+
+test("malformed entitlement shape and missing plan fail closed", async () => {
+  const prisma = basePrisma();
+  prisma.subscription.findUnique = async () => ({
+    status: "ACTIVE",
+    plan: { id: "plan-free", code: "FREE", name: "Free", entitlements: { tier: "FREE", featureFlags: "not-an-array", limits: {} } },
+  });
+  const app = createApiServer({ prisma, botToken: token });
+  const malformed = await app.inject({
+    method: "GET", url: "/api/v1/businesses/tenant-one/context", headers,
+  });
+  assert.equal(malformed.statusCode, 503);
+  assert.equal(malformed.json().error, "plan_configuration_error");
+  prisma.subscription.findUnique = async () => ({ status: "ACTIVE", plan: null });
+  const missing = await app.inject({
+    method: "GET", url: "/api/v1/businesses/tenant-one/context", headers,
+  });
+  assert.equal(missing.statusCode, 503);
+  assert.equal(missing.json().error, "plan_configuration_error");
+  await app.close();
+});
