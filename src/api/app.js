@@ -3830,7 +3830,7 @@ export function createApiServer({
     const body = parse(z.object({
       serviceId: idSchema, date: bookingDateSchema, time: bookingTimeSchema,
       customerName: z.string().trim().min(2).max(160),
-      customerPhone: z.string().trim().regex(/^\\+?[0-9 ()-]{7,24}$/),
+      customerPhone: z.string().trim().regex(/^\+?[0-9 ()-]{7,24}$/),
       customerNote: z.string().trim().max(1000).optional(),
     }).strict(), request.body);
     if (!slug || !body || !bookingDateParts(body.date)) return sendError(reply, 400, "invalid_booking_request");
