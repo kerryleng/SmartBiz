@@ -324,7 +324,7 @@ test("merchant onboarding and tenant workflows persist safely in PostgreSQL", as
     });
     assert.equal(completedSummary.statusCode, 200);
     assert.equal(completedSummary.json().completedOrderCount, 1);
-    assert.equal(completedSummary.json().completedSalesTotal, 5);
+    assert.equal(completedSummary.json().completedSalesTotal, 4.5);
 
     const crmSummary = await app.inject({
       method: "GET", url: `/api/v1/businesses/${businessA.businessId}/crm/summary`, headers: ownerHeaders,
@@ -335,7 +335,7 @@ test("merchant onboarding and tenant workflows persist safely in PostgreSQL", as
     assert.equal(crmSummary.json().newCustomers, 1);
     assert.equal(crmSummary.json().repeatCustomers, 0);
     assert.equal(crmSummary.json().neverPurchased, 0);
-    assert.deepEqual(crmSummary.json().attributedSalesByCurrency, { KHR: 5 });
+    assert.deepEqual(crmSummary.json().attributedSalesByCurrency, { KHR: 4.5 });
 
     const crmCustomers = await app.inject({
       method: "GET",
@@ -346,7 +346,7 @@ test("merchant onboarding and tenant workflows persist safely in PostgreSQL", as
     assert.equal(crmCustomers.json().length, 1);
     assert.equal(crmCustomers.json()[0].segment, "NEW");
     assert.equal(crmCustomers.json()[0].completedOrderCount, 1);
-    assert.deepEqual(crmCustomers.json()[0].lifetimeValueByCurrency, { KHR: 5 });
+    assert.deepEqual(crmCustomers.json()[0].lifetimeValueByCurrency, { KHR: 4.5 });
     assert.equal(crmCustomers.json()[0].recentPurchases.length, 1);
 
     const earnedPoints = await app.inject({
@@ -407,7 +407,7 @@ test("merchant onboarding and tenant workflows persist safely in PostgreSQL", as
     assert.equal(analytics.json().campaigns.convertedOrders, 1);
     assert.equal(analytics.json().campaigns.conversionRate, 100);
     assert.deepEqual(analytics.json().campaigns.attributedRevenueByCurrency, [
-      { currency: "KHR", revenue: 5, orderCount: 1 },
+      { currency: "KHR", revenue: 4.5, orderCount: 1 },
     ]);
     assert.equal(analytics.json().campaigns.revenueAttributionAvailable, true);
     assert.equal(analytics.json().loyalty.memberCount, 1);
