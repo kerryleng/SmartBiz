@@ -1096,6 +1096,7 @@ test("Telegram campaign sends once to linked opted-in customers and skips revoke
   let deliveryCreateData;
   let createdRecipients = [];
   const storedRecipients = [];
+  const storedAttributions = [];
   const telegramCalls = [];
   let deliverySummary;
   prisma.user = { findUnique: async () => ({ id: "user-one" }) };
@@ -1143,7 +1144,26 @@ test("Telegram campaign sends once to linked opted-in customers and skips revoke
           return { count: data.length };
         },
       },
+      campaignAttribution: {
+        createMany: async ({ data }) => {
+          data.forEach((row,index) => storedAttributions.push({
+            id: `attribution-${index+1}`, ...row, sentAt: null, clickedAt: null, clickCount: 0,
+          }));
+          return { count: data.length };
+        },
+      },
     });
+  };
+  prisma.campaignAttribution = {
+    updateMany: async ({ where, data }) => {
+      const found = storedAttributions.find((row) =>
+        row.businessId === where.businessId && row.campaignId === where.campaignId
+        && row.deliveryId === where.deliveryId && row.customerId === where.customerId
+        && row.sentAt === null);
+      if (!found) return { count: 0 };
+      Object.assign(found, data);
+      return { count: 1 };
+    },
   };
   prisma.campaignDeliveryRecipient = {
     findMany: async ({ where }) => storedRecipients.filter((row) => row.status === where.status),
@@ -1170,8 +1190,9 @@ test("Telegram campaign sends once to linked opted-in customers and skips revoke
     prisma,
     botToken: token,
     getTelegramStatus: () => "running",
-    sendTelegramMessage: async (chatId, message) => {
-      telegramCalls.push({ chatId, message });
+    trackingBaseUrl: "https://smartbiz.example",
+    sendTelegramMessage: async (chatId, message, extra) => {
+      telegramCalls.push({ chatId, message, extra });
       return { message_id: 901 };
     },
   });
