@@ -9,7 +9,7 @@ const prisma = new PrismaClient({ adapter });
 
 test("PostgreSQL enforces tenant-scoped relationships and membership boundaries", async () => {
   const suffix = `it-${Date.now()}-${Math.random().toString(16).slice(2)}`;
-  let userA, userB, businessA, businessB, customerB, productB, orderA;
+  let userA, userB, businessA, businessB, customerB, productB, categoryB, orderA, orderB;
 
   try {
     userA = await prisma.user.create({ data: { telegramId: BigInt(Date.now()) } });
@@ -32,8 +32,12 @@ test("PostgreSQL enforces tenant-scoped relationships and membership boundaries"
     customerB = await prisma.customer.create({
       data: { businessId: businessB.id, displayName: "Customer B" },
     });
+    categoryB = await prisma.category.create({ data: { businessId: businessB.id, name: "Category B" } });
     productB = await prisma.product.create({
-      data: { businessId: businessB.id, name: "Product B", price: "10.00", status: "ACTIVE" },
+      data: { businessId: businessB.id, categoryId: categoryB.id, name: "Product B", price: "10.00", status: "ACTIVE" },
+    });
+    orderB = await prisma.order.create({
+      data: { businessId: businessB.id, orderNumber: `ORDER-B-${suffix}`, subtotal: "10.00", total: "10.00" },
     });
 
     await assert.rejects(
@@ -81,6 +85,29 @@ test("PostgreSQL enforces tenant-scoped relationships and membership boundaries"
       }),
     );
 
+    await assert.rejects(prisma.product.create({
+      data: { businessId: businessA.id, categoryId: categoryB.id, name: "Cross-tenant category", price: "1.00" },
+    }), "A product must not reference another tenant's category");
+
+    await assert.rejects(prisma.inventoryItem.create({
+      data: { businessId: businessA.id, productId: productB.id },
+    }), "Inventory item must not reference another tenant's product");
+
+    await assert.rejects(prisma.inventoryMovement.create({
+      data: { businessId: businessA.id, productId: productB.id, type: "PURCHASE", quantity: "1" },
+    }), "Inventory movement must not reference another tenant's product");
+
+    await assert.rejects(prisma.payment.create({
+      data: { businessId: businessA.id, orderId: orderB.id, method: "KHQR", amount: "10.00" },
+    }), "Payment must not reference another tenant's order");
+
+    await assert.rejects(prisma.booking.create({
+      data: {
+        businessId: businessA.id, customerId: customerB.id, reference: `CROSS-BOOKING-${suffix}`,
+        serviceName: "Consultation", startsAt: new Date(Date.now() + 86400000),
+      },
+    }), "Booking must not reference another tenant's customer");
+
     const scopedOrders = await prisma.order.findMany({
       where: { businessId: businessA.id },
     });
@@ -99,6 +126,7 @@ test("PostgreSQL enforces tenant-scoped relationships and membership boundaries"
       await prisma.product.deleteMany({ where: { businessId: businessB.id } });
       await prisma.customer.deleteMany({ where: { businessId: businessB.id } });
       await prisma.businessMember.deleteMany({ where: { businessId: businessB.id } });
+      await prisma.category.deleteMany({ where: { businessId: businessB.id } });
       await prisma.business.delete({ where: { id: businessB.id } });
     }
     if (userA) await prisma.user.delete({ where: { id: userA.id } });
