@@ -221,6 +221,7 @@ model Product {
   category Category? @relation(fields: [businessId, categoryId], references: [businessId, id], onDelete: NoAction)
   orderItems OrderItem[]
   inventoryItem InventoryItem?
+  inventoryMovements InventoryMovement[]
 
   @@unique([businessId, id])
   @@unique([businessId, sku])
@@ -343,6 +344,7 @@ model InventoryMovement {
   createdAt   DateTime              @default(now())
 
   business Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  product  Product  @relation(fields: [businessId, productId], references: [businessId, id], onDelete: Restrict)
 
   @@index([businessId, productId, createdAt])
 }
