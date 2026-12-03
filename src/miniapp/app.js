@@ -144,6 +144,9 @@
       filterButton.type = "submit";
       filterForm.append(searchLabel,search,segmentLabel,segment,filterButton);
 
+      const attributedSales = Object.entries(summary.attributedSalesByCurrency || {})
+        .map(([currency, amount]) => `${currency} ${Number(amount).toFixed(2)}`).join(" · ")
+        || `${state.business.currency} 0.00`;
       const stats = node("div", undefined, "stats");
       [
         [summary.totalCustomers, "Total customers"],
@@ -151,7 +154,7 @@
         [summary.newCustomers, "New buyers · 30 days"],
         [summary.atRiskCustomers, "At risk · 30+ days"],
         [summary.neverPurchased, "Never purchased"],
-        [`${state.business.currency} ${Number(summary.attributedSalesTotal).toFixed(2)}`, "Customer-attributed sales"],
+        [attributedSales, "Customer-attributed sales"],
       ].forEach(([value, label]) => {
         const card = node("div", undefined, "stat");
         card.append(node("b", value), node("span", label));
@@ -186,9 +189,12 @@
           const contact = [customer.phone, customer.email].filter(Boolean).join(" · ");
           if (contact) card.append(node("small", contact, "crm-contact"));
           const metrics = node("div", undefined, "crm-metrics");
+          const lifetimeValue = Object.entries(customer.lifetimeValueByCurrency || {})
+            .map(([currency, amount]) => `${currency} ${Number(amount).toFixed(2)}`).join(" · ")
+            || `${state.business.currency} 0.00`;
           metrics.append(
             node("span", `${customer.completedOrderCount} completed orders`),
-            node("strong", `${state.business.currency} ${Number(customer.lifetimeValue).toFixed(2)} lifetime value`),
+            node("strong", `${lifetimeValue} lifetime value`),
           );
           card.append(metrics);
           if (customer.lastPurchaseAt) {
