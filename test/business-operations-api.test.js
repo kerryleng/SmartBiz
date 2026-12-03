@@ -954,7 +954,7 @@ test("campaign drafts are tenant-owned and audience previews include only opted-
   let audienceWhere;
   prisma.user = { findUnique: async () => ({ id: "user-one" }) };
   prisma.marketingCampaign = {
-    create: async ({ data }) => { campaignData = data; return { id: "campaign-new", ...data }; },
+    create: async ({ data }) => { campaignData = data; return { id: "campaign-new", status: "DRAFT", ...data }; },
     findFirst: async ({ where }) => {
       assert.deepEqual(where, { id: "campaign-new", businessId: "tenant-one" });
       return { id: "campaign-new", audienceSegment: "REPEAT", status: "DRAFT" };
