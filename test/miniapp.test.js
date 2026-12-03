@@ -52,7 +52,7 @@ test("serves Mini App client which sends Telegram initData in authorization head
   assert.ok(response.body.includes("Preview audience"));
   assert.ok(response.body.includes("Customer explicitly agreed to receive marketing updates"));
   assert.ok(response.body.includes("Record loyalty points"));
-  assert.ok(response.body.includes("insufficient"));
+  assert.ok(response.body.includes("Award points"));
   assert.ok(response.body.includes("marketingOptIn"));
   assert.ok(response.body.includes("lifetimeValue"));
   assert.ok(response.body.includes("Create an order"));
