@@ -32,7 +32,7 @@ let shuttingDown = false;
 if (bot) {
   registerTelegramHandlers(bot, { webAppUrl: WEB_APP_URL });
   bot.catch((error) => {
-    console.error("[SMARTBIZ] Telegram error:", error);
+    console.error("[SMARTBIZ] Telegram update error:", error);
   });
 }
 
@@ -46,14 +46,27 @@ async function start() {
   try {
     await app.listen({ port: PORT, host: "0.0.0.0" });
     console.log(`[SMARTBIZ] API server listening on ${PORT}`);
+
     if (bot) {
-      await bot.launch();
-      botStarted = true;
-      console.log("[SMARTBIZ] Telegram bot started successfully.");
-      await configureTelegramMenuButton(bot, { webAppUrl: WEB_APP_URL, logger: console });
+      console.log("[SMARTBIZ] Starting Telegram bot polling...");
+      // Telegraf's launch promise remains pending during long polling. Use the
+      // onLaunch callback for readiness, and do not await the polling promise.
+      const polling = bot.launch(() => {
+        botStarted = true;
+        console.log("[SMARTBIZ] Telegram bot started successfully.");
+        void configureTelegramMenuButton(bot, { webAppUrl: WEB_APP_URL, logger: console })
+          .catch((error) => {
+            console.error("[SMARTBIZ] Telegram menu button setup failed:", error);
+          });
+      });
+      polling.catch((error) => {
+        botStarted = false;
+        console.error("[SMARTBIZ] Telegram polling stopped with an error:", error);
+      });
     } else {
       console.log("[SMARTBIZ] Telegram bot disabled; staging API-only mode is active.");
     }
+
     console.log("[SMARTBIZ] Application startup complete.");
   } catch (error) {
     console.error("[SMARTBIZ] STARTUP FAILED:", error);
