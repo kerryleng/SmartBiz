@@ -488,6 +488,14 @@ export function createApiServer({ prisma, botToken, getTelegramStatus = () => "s
       where: { businessId: context.businessId },
       include: {
         order: { select: { id: true, orderNumber: true, total: true, currency: true, status: true } },
+        statusHistory: {
+          take: 10,
+          orderBy: { createdAt: "desc" },
+          select: {
+            previousStatus: true, newStatus: true, createdAt: true,
+            changedBy: { select: { firstName: true, lastName: true, username: true } },
+          },
+        },
       },
       orderBy: { createdAt: "desc" },
       take: 100,
@@ -527,7 +535,7 @@ export function createApiServer({ prisma, botToken, getTelegramStatus = () => "s
         throw Object.assign(new Error("Payment exceeds the order's outstanding balance."), { code: "PAYMENT_EXCEEDS_BALANCE" });
       }
 
-      return tx.payment.create({
+      const created = await tx.payment.create({
         data: {
           businessId: context.businessId,
           orderId: order.id,
@@ -537,8 +545,28 @@ export function createApiServer({ prisma, botToken, getTelegramStatus = () => "s
           providerReference: body.providerReference || null,
           status: "PENDING",
         },
+      });
+      await tx.paymentStatusHistory.create({
+        data: {
+          businessId: context.businessId,
+          paymentId: created.id,
+          previousStatus: null,
+          newStatus: "PENDING",
+          changedByUserId: context.userId,
+        },
+      });
+      return tx.payment.findFirst({
+        where: { id: created.id, businessId: context.businessId },
         include: {
           order: { select: { id: true, orderNumber: true, total: true, currency: true, status: true } },
+          statusHistory: {
+            take: 10,
+            orderBy: { createdAt: "desc" },
+            select: {
+              previousStatus: true, newStatus: true, createdAt: true,
+              changedBy: { select: { firstName: true, lastName: true, username: true } },
+            },
+          },
         },
       });
     }, { isolationLevel: "Serializable" });
@@ -606,10 +634,27 @@ export function createApiServer({ prisma, botToken, getTelegramStatus = () => "s
         if (changed.count !== 1) {
           throw Object.assign(new Error("Payment changed concurrently."), { code: "P2034" });
         }
+        await tx.paymentStatusHistory.create({
+          data: {
+            businessId: context.businessId,
+            paymentId,
+            previousStatus: current.status,
+            newStatus: body.status,
+            changedByUserId: context.userId,
+          },
+        });
         return tx.payment.findFirst({
           where: { id: paymentId, businessId: context.businessId },
           include: {
             order: { select: { id: true, orderNumber: true, total: true, currency: true, status: true } },
+            statusHistory: {
+              take: 10,
+              orderBy: { createdAt: "desc" },
+              select: {
+                previousStatus: true, newStatus: true, createdAt: true,
+                changedBy: { select: { firstName: true, lastName: true, username: true } },
+              },
+            },
           },
         });
       }, { isolationLevel: "Serializable" });
