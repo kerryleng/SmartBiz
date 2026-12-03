@@ -321,6 +321,177 @@ export function createApiServer({
     };
   }));
 
+  // Revenue and retention metrics are derived from completed orders only.
+  // Currency buckets remain separate; campaign conversion revenue is not inferred
+  // because this release has delivery tracking but no click/order attribution.
+  app.get("/api/v1/businesses/:businessId/analytics/overview",
+    tenantRoute(roles.read, async ({ context, request, reply }) => {
+      const query = parse(z.object({
+        days: z.coerce.number().int().refine((value) => [7, 30, 90].includes(value)).default(30),
+      }).strict(), request.query);
+      if (!query) return sendError(reply, 400, "invalid_query");
+
+      const now = new Date();
+      const periodStart = new Date(now.getTime() - query.days * 86400000);
+      const previousPeriodStart = new Date(periodStart.getTime() - query.days * 86400000);
+      const businessId = context.businessId;
+      const completedBase = { businessId, status: "COMPLETED" };
+      const periodWhere = { ...completedBase, createdAt: { gte: periodStart, lte: now } };
+      const previousWhere = { ...completedBase, createdAt: { gte: previousPeriodStart, lt: periodStart } };
+
+      const [
+        currentRevenueGroups,
+        previousRevenueGroups,
+        periodCustomerGroups,
+        firstPurchaseGroups,
+        lifetimeCustomerGroups,
+        totalCustomers,
+        campaignStats,
+        loyaltyAccounts,
+        loyaltyTransactionGroups,
+        activeLoyaltyAccounts,
+      ] = await Promise.all([
+        prisma.order.groupBy({
+          by: ["currency"], where: periodWhere,
+          _sum: { total: true }, _count: { _all: true },
+        }),
+        prisma.order.groupBy({
+          by: ["currency"], where: previousWhere,
+          _sum: { total: true }, _count: { _all: true },
+        }),
+        prisma.order.groupBy({
+          by: ["customerId"],
+          where: { ...periodWhere, customerId: { not: null } },
+          _count: { _all: true },
+        }),
+        prisma.order.groupBy({
+          by: ["customerId"],
+          where: { ...completedBase, customerId: { not: null } },
+          _min: { createdAt: true },
+        }),
+        prisma.order.groupBy({
+          by: ["customerId", "currency"],
+          where: { ...completedBase, customerId: { not: null } },
+          _sum: { total: true }, _count: { _all: true },
+        }),
+        prisma.customer.count({ where: { businessId } }),
+        prisma.marketingCampaignDelivery.aggregate({
+          where: { businessId, startedAt: { gte: periodStart, lte: now } },
+          _count: { _all: true },
+          _sum: { audienceCount: true, sentCount: true, failedCount: true, skippedCount: true },
+        }),
+        prisma.loyaltyAccount.aggregate({
+          where: { businessId },
+          _count: { _all: true },
+          _sum: { balance: true },
+        }),
+        prisma.loyaltyTransaction.groupBy({
+          by: ["type"],
+          where: { businessId, createdAt: { gte: periodStart, lte: now } },
+          _sum: { pointsChange: true },
+          _count: { _all: true },
+        }),
+        prisma.loyaltyTransaction.groupBy({
+          by: ["accountId"],
+          where: { businessId, createdAt: { gte: periodStart, lte: now } },
+          _count: { _all: true },
+        }),
+      ]);
+
+      const previousByCurrency = new Map(previousRevenueGroups.map((group) => [
+        group.currency, Number(group._sum?.total ?? 0),
+      ]));
+      const lifetimeByCustomer = groupCustomerPurchases(lifetimeCustomerGroups);
+      const lifetimeRevenueByCurrency = {};
+      const customerCountsByCurrency = {};
+      for (const group of lifetimeCustomerGroups) {
+        if (!group.customerId) continue;
+        const currency = group.currency || "USD";
+        lifetimeRevenueByCurrency[currency] =
+          (lifetimeRevenueByCurrency[currency] || 0) + Number(group._sum?.total ?? 0);
+        customerCountsByCurrency[currency] = (customerCountsByCurrency[currency] || 0) + 1;
+      }
+      const currencyKeys = new Set([
+        ...currentRevenueGroups.map((group) => group.currency),
+        ...previousRevenueGroups.map((group) => group.currency),
+        ...Object.keys(lifetimeRevenueByCurrency),
+      ]);
+      const revenueByCurrency = [...currencyKeys].sort().map((currency) => {
+        const current = currentRevenueGroups.find((group) => group.currency === currency);
+        const revenue = Number(current?._sum?.total ?? 0);
+        const previousRevenue = previousByCurrency.get(currency) || 0;
+        const orderCount = current?._count?._all ?? 0;
+        const lifetimeRevenue = lifetimeRevenueByCurrency[currency] || 0;
+        const lifetimeCustomerCount = customerCountsByCurrency[currency] || 0;
+        return {
+          currency,
+          revenue,
+          orderCount,
+          averageOrderValue: orderCount ? revenue / orderCount : 0,
+          previousRevenue,
+          revenueChangePercent: previousRevenue > 0
+            ? ((revenue - previousRevenue) / previousRevenue) * 100
+            : null,
+          lifetimeRevenue,
+          averageLifetimeCustomerValue: lifetimeCustomerCount
+            ? lifetimeRevenue / lifetimeCustomerCount
+            : 0,
+          lifetimeCustomerCount,
+        };
+      });
+
+      const periodPurchasers = periodCustomerGroups.length;
+      const repeatPurchasers = periodCustomerGroups.filter((group) => (group._count?._all ?? 0) >= 2).length;
+      const firstTimeBuyers = firstPurchaseGroups.filter((group) => {
+        const firstPurchaseAt = group._min?.createdAt;
+        return firstPurchaseAt && firstPurchaseAt >= periodStart && firstPurchaseAt <= now;
+      }).length;
+      const campaignAudience = campaignStats._sum?.audienceCount ?? 0;
+      const campaignSent = campaignStats._sum?.sentCount ?? 0;
+      const loyaltyByType = new Map(loyaltyTransactionGroups.map((group) => [
+        group.type,
+        { points: Number(group._sum?.pointsChange ?? 0), count: group._count?._all ?? 0 },
+      ]));
+      const activeLoyaltyCount = activeLoyaltyAccounts.length;
+      const outstandingPoints = Number(loyaltyAccounts._sum?.balance ?? 0);
+
+      return {
+        periodDays: query.days,
+        periodStart,
+        periodEnd: now,
+        previousPeriodStart,
+        revenueByCurrency,
+        customers: {
+          totalCustomers,
+          purchasingCustomers: periodPurchasers,
+          repeatPurchasers,
+          repeatPurchaseRate: periodPurchasers ? (repeatPurchasers / periodPurchasers) * 100 : 0,
+          firstTimeBuyers,
+          firstTimeBuyerRate: periodPurchasers ? (firstTimeBuyers / periodPurchasers) * 100 : 0,
+        },
+        campaigns: {
+          campaignCount: campaignStats._count?._all ?? 0,
+          audienceCount: campaignAudience,
+          sentCount: campaignSent,
+          failedCount: campaignStats._sum?.failedCount ?? 0,
+          skippedCount: campaignStats._sum?.skippedCount ?? 0,
+          deliveryRate: campaignAudience ? (campaignSent / campaignAudience) * 100 : 0,
+          revenueAttributionAvailable: false,
+          revenueAttributionNote: "Campaign delivery is tracked, but clicks and resulting orders are not yet linked to campaigns.",
+        },
+        loyalty: {
+          memberCount: loyaltyAccounts._count?._all ?? 0,
+          activeMembers: activeLoyaltyCount,
+          outstandingPoints,
+          pointsEarned: Math.max(0, loyaltyByType.get("EARN")?.points ?? 0),
+          pointsRedeemed: Math.abs(Math.min(0, loyaltyByType.get("REDEEM")?.points ?? 0)),
+          pointsAdjustedNet: loyaltyByType.get("ADJUST")?.points ?? 0,
+          transactions: [...loyaltyByType.entries()].reduce((total, [, stats]) => total + stats.count, 0),
+        },
+      };
+    })
+  );
+
   app.get("/api/v1/businesses/:businessId/profile", tenantRoute(roles.read, async ({ context }) => {
     return prisma.business.findFirst({
       where: { id: context.businessId },
