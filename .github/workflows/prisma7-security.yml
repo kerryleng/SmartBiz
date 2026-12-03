@@ -6,7 +6,7 @@ on:
       - phase1-prisma7-security
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   validate:
@@ -19,10 +19,23 @@ jobs:
         with:
           node-version: 22
           cache: npm
-      - name: Install dependencies
-        run: npm install
-      - name: Check bot entry point
-        run: node --check index.js
+      - name: Regenerate package lock
+        run: npm install --package-lock-only --ignore-scripts
+      - name: Commit regenerated lockfile
+        run: |
+          if ! git diff --quiet -- package-lock.json; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add package-lock.json
+            git commit -m "chore: synchronize Prisma 7 lockfile"
+            git push
+          fi
+      - name: Install locked dependencies
+        run: npm ci
+      - name: Check bot and seed entry points
+        run: |
+          node --check index.js
+          node --check prisma/seed.js
       - name: Validate Prisma schema
         run: npx prisma validate
       - name: Generate Prisma Client
