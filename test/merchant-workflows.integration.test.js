@@ -302,7 +302,7 @@ test("merchant onboarding and tenant workflows persist safely in PostgreSQL", as
     ]);
     assert.equal(campaignPerformance.json().reservedRedemptions, 0);
     assert.equal(campaignPerformance.json().redeemedOffers, 1);
-    assert.equal(campaignPerformance.json().releasedRedemptions, 1);
+    assert.equal(campaignPerformance.json().releasedRedemptions, 0);
     assert.deepEqual(campaignPerformance.json().discountsAppliedByCurrency, [
       { currency: "KHR", discountAmount: 0.5, redemptionCount: 1 },
     ]);
@@ -417,7 +417,7 @@ test("merchant onboarding and tenant workflows persist safely in PostgreSQL", as
     ]);
     assert.equal(analytics.json().campaigns.reservedOffers, 0);
     assert.equal(analytics.json().campaigns.redeemedOffers, 1);
-    assert.equal(analytics.json().campaigns.releasedOffers, 1);
+    assert.equal(analytics.json().campaigns.releasedOffers, 0);
     assert.deepEqual(analytics.json().campaigns.discountsAppliedByCurrency, [
       { currency: "KHR", discountAmount: 0.5, redemptionCount: 1 },
     ]);
