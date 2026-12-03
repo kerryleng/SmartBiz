@@ -1307,6 +1307,27 @@ test("Telegram campaign send is unavailable when bot delivery is disabled", asyn
 });
 
 
+test("campaign sending is blocked when the public tracking origin is not configured", async () => {
+  const prisma = basePrisma();
+  let sendCalled = false;
+  const app = createApiServer({
+    prisma,
+    botToken: token,
+    getTelegramStatus: () => "running",
+    sendTelegramMessage: async () => { sendCalled = true; },
+  });
+  const response = await app.inject({
+    method: "POST",
+    url: "/api/v1/businesses/tenant-one/marketing/campaigns/campaign-a/send",
+    headers,
+    payload: {},
+  });
+  assert.equal(response.statusCode, 503);
+  assert.equal(response.json().error, "campaign_tracking_not_configured");
+  assert.equal(sendCalled, false);
+  await app.close();
+});
+
 test("analytics aggregates completed revenue, repeat buyers, campaigns and loyalty by reporting period", async () => {
   const prisma = basePrisma("STAFF");
   const now = Date.now();
