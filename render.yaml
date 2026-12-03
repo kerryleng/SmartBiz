@@ -1,0 +1,30 @@
+services:
+  - type: web
+    name: smartbiz-staging
+    runtime: node
+    plan: free
+    region: singapore
+    branch: phase1-prisma7-security
+    buildCommand: npm ci && npm run db:generate
+    startCommand: npm start
+    healthCheckPath: /health
+    autoDeployTrigger: commit
+    envVars:
+      - key: NODE_ENV
+        value: staging
+      - key: STAGING_API_ONLY
+        value: "true"
+      - key: DATABASE_URL
+        fromDatabase:
+          name: smartbiz-staging-db
+          property: connectionString
+
+databases:
+  - name: smartbiz-staging-db
+    databaseName: smartbiz_staging_db
+    user: smartbiz_staging_db_user
+    plan: free
+    region: singapore
+    postgresMajorVersion: "16"
+    connectionPool: none
+    ipAllowList: []
