@@ -265,9 +265,19 @@ export function createApiServer({ prisma, botToken, getTelegramStatus = () => "s
       const orderNumber = `SB-${Date.now().toString(36).toUpperCase()}-${randomUUID().slice(0, 5).toUpperCase()}`;
       return tx.order.create({
         data: {
-          businessId: context.businessId, customerId: body.customerId ?? null, customerNote: body.customerNote,
+          business: { connect: { id: context.businessId } },
+          ...(body.customerId ? {
+            customer: { connect: { businessId_id: { businessId: context.businessId, id: body.customerId } } },
+          } : {}),
+          customerNote: body.customerNote,
           orderNumber, subtotal: subtotal.toFixed(2), discount: "0.00", total: subtotal.toFixed(2),
-          items: { create: items },
+          items: {
+            create: items.map(({ productId, productName, quantity, unitPrice, lineTotal }) => ({
+              business: { connect: { id: context.businessId } },
+              product: { connect: { businessId_id: { businessId: context.businessId, id: productId } } },
+              productName, quantity, unitPrice, lineTotal,
+            })),
+          },
         }, include: { items: true },
       });
     });
