@@ -51,6 +51,8 @@ jobs:
       - name: Check bot and seed entry points
         run: |
           node --check index.js
+          node --check src/bot/telegram-bot.js
+          node --check test/telegram-bot.test.js
           node --check prisma/seed.js
           node --check src/auth/telegram-init-data.js
           node --check src/api/app.js
