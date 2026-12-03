@@ -20,8 +20,8 @@ button:disabled{opacity:.55}.primary{width:100%;margin-top:16px}.secondary{backg
 .workspace-card{display:flex;justify-content:space-between;align-items:center;gap:12px;text-align:left;width:100%;color:inherit;border:1px solid var(--tg-theme-hint-color,#ccd2da);background:var(--tg-theme-secondary-bg-color,#fff);margin:8px 0}
 .workspace-card strong,.workspace-card small{display:block}.workspace-card small{color:var(--tg-theme-hint-color,#687386);margin-top:4px}
 .topline{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:14px}
-#primary-nav{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:6px;margin:14px 0 8px}
-#primary-nav button{min-width:0;padding:10px 3px;font-size:11px;white-space:nowrap}
+#primary-nav{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin:14px 0 8px}
+#primary-nav button{min-width:0;padding:11px 5px;font-size:12px;white-space:nowrap}
 #primary-nav button[aria-current="page"]{outline:2px solid var(--tg-theme-button-color,#2878d0)}
 #section-nav{display:flex;gap:8px;overflow-x:auto;scrollbar-width:thin;margin:0 0 14px;padding:0 0 5px}
 #section-nav[hidden]{display:none}
@@ -318,11 +318,9 @@ label{font-size:12px}
 <div id="subscription-line" class="muted"></div></div>
 <nav id="primary-nav" aria-label="Main business areas">
 <button data-group="home" aria-current="page" type="button">Home</button>
-<button data-group="sales" type="button">Sales</button>
-<button data-group="catalog" type="button">Catalog</button>
+<button data-group="manage" type="button">Manage</button>
 <button data-group="customers" type="button">Customers</button>
-<button data-group="growth" type="button">Growth</button>
-<button data-group="intelligence" type="button">Intelligence</button>
+<button data-group="more" type="button">More</button>
 </nav>
 <nav id="section-nav" aria-label="Section navigation" hidden></nav>
 <div id="view-content"></div><p id="dashboard-message" role="status" aria-live="polite"></p>

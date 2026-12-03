@@ -57,14 +57,21 @@
   const sections = ["loading", "workspace-picker", "onboarding", "dashboard"];
   const navigationSections = {
     home: [{ view: "overview", label: "Overview" }],
-    sales: [{ view: "orders", label: "Orders" }, { view: "payments", label: "Payments" }, { view: "bookings", label: "Appointments" }],
-    catalog: [{ view: "products", label: "Catalog" }, { view: "inventory", label: "Inventory" }],
+    manage: [
+      { view: "orders", label: "Orders" }, { view: "payments", label: "Payments" },
+      { view: "bookings", label: "Appointments" }, { view: "products", label: "Catalog" },
+      { view: "inventory", label: "Inventory" }, { view: "marketing", label: "Campaigns" },
+      { view: "retention", label: "Retention" }, { view: "analytics", label: "Analytics" },
+    ],
     customers: [{ view: "customers", label: "Customer list" }, { view: "crm", label: "Segments & activity" }, { view: "loyalty", label: "Loyalty" }],
-    growth: [{ view: "marketing", label: "Campaigns" }, { view: "retention", label: "Retention" }, { view: "analytics", label: "Analytics" }],
-    settings: [{ view: "billing", label: "Billing & plans" }, { view: "profile", label: "Business profile" }, { view: "online-store", label: "Online store" }, { view: "availability", label: "Booking availability" }],
-    intelligence: [{ view: "smart-reports", label: "Smart Reports" }, { view: "smart-alerts", label: "Smart Alerts" }, { view: "notifications", label: "Notifications" }],
+    more: [
+      { view: "smart-reports", label: "Smart Reports" }, { view: "smart-alerts", label: "Smart Alerts" },
+      { view: "notifications", label: "Notifications" }, { view: "billing", label: "Billing & plans" },
+      { view: "profile", label: "Business profile" }, { view: "online-store", label: "Online store" },
+      { view: "availability", label: "Booking availability" },
+    ],
   };
-  const defaultViews = { home: "overview", sales: "orders", catalog: "products", customers: "customers", growth: "marketing", settings: "billing", intelligence: "smart-reports" };
+  const defaultViews = { home: "overview", manage: "orders", customers: "customers", more: "smart-reports" };
   const viewGroups = Object.fromEntries(Object.entries(navigationSections).flatMap(([group, items]) =>
     items.map((item) => [item.view, group])));
   if (webApp) { webApp.ready(); webApp.expand(); }
@@ -100,8 +107,6 @@
     document.querySelectorAll("#primary-nav [data-group]").forEach((button) =>
       button.setAttribute("aria-current", button.dataset.group === group ? "page" : "false"));
     $("settings-nav").setAttribute("aria-current", group === "settings" ? "page" : "false");
-    const catalogButton = document.querySelector('#primary-nav [data-group="catalog"]');
-    if (catalogButton) catalogButton.textContent = catalogLabels().primary;
     const sectionNav = $("section-nav");
     sectionNav.replaceChildren();
     const serviceBusiness = ["SERVICE", "CLINIC"].includes(state.business?.type);
@@ -116,12 +121,13 @@
       return true;
     });
     const homeButton = document.querySelector('#primary-nav [data-group="home"]');
-    const salesButton = document.querySelector('#primary-nav [data-group="sales"]');
+    const manageButton = document.querySelector('#primary-nav [data-group="manage"]');
     const customersButton = document.querySelector('#primary-nav [data-group="customers"]');
-    if (homeButton) homeButton.textContent = t(serviceBusiness ? "Calendar" : "Home");
-    if (salesButton) salesButton.textContent = t(serviceBusiness ? "Appointments" : "Sales");
-    if (catalogButton) catalogButton.textContent = t(serviceBusiness ? "Services" : catalogLabels().primary);
-    if (customersButton) customersButton.textContent = t(serviceBusiness ? "Clients" : "Customers");
+    const moreButton = document.querySelector('#primary-nav [data-group="more"]');
+    if (homeButton) homeButton.textContent = t("Home");
+    if (manageButton) manageButton.textContent = t("Manage");
+    if (customersButton) customersButton.textContent = t("Customers");
+    if (moreButton) moreButton.textContent = t("More");
     sectionNav.hidden = items.length <= 1;
     items.forEach((item) => {
       const label = item.view === "products" ? t(catalogLabels().plural)

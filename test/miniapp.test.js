@@ -57,10 +57,12 @@ test("serves Telegram Mini App shell with security and cache headers", async () 
   assert.ok(response.body.includes("Service business"));
   assert.ok(response.body.includes("telegram-web-app.js"));
   assert.ok(response.body.includes('data-group="home"'));
-  assert.ok(response.body.includes('data-group="sales"'));
-  assert.ok(response.body.includes('data-group="catalog"'));
+  assert.ok(response.body.includes('data-group="manage"'));
   assert.ok(response.body.includes('data-group="customers"'));
-  assert.ok(response.body.includes('data-group="growth"'));
+  assert.ok(response.body.includes('data-group="more"'));
+  assert.ok(!response.body.includes('data-group="sales"'));
+  assert.ok(!response.body.includes('data-group="catalog"'));
+  assert.ok(!response.body.includes('data-group="growth"'));
   assert.ok(response.body.includes('id="section-nav"'));
   assert.ok(response.body.includes('id="settings-nav"'));
   await app.close();
