@@ -1,0 +1,370 @@
+// SmartBizBot Phase 1 — PostgreSQL data model
+// Tenant-owned records include businessId. API authorization must scope every
+// tenant query by the authenticated user's active business membership.
+// Composite foreign keys are used where practical to prevent cross-tenant links.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum BusinessType {
+  RESTAURANT
+  ONLINE_SELLER
+  CLINIC
+  OTHER
+}
+
+enum MemberRole {
+  OWNER
+  ADMIN
+  MANAGER
+  STAFF
+}
+
+enum SubscriptionStatus {
+  TRIALING
+  ACTIVE
+  PAST_DUE
+  CANCELED
+  EXPIRED
+}
+
+enum BillingInterval {
+  MONTHLY
+  ANNUAL
+}
+
+enum ProductStatus {
+  DRAFT
+  ACTIVE
+  ARCHIVED
+}
+
+enum OrderStatus {
+  PENDING
+  CONFIRMED
+  PREPARING
+  READY
+  COMPLETED
+  CANCELED
+}
+
+enum PaymentStatus {
+  PENDING
+  VERIFYING
+  VERIFIED
+  FAILED
+  REFUNDED
+}
+
+enum PaymentMethod {
+  KHQR
+  CASH
+  BANK_TRANSFER
+  OTHER
+}
+
+enum BookingStatus {
+  REQUESTED
+  CONFIRMED
+  COMPLETED
+  CANCELED
+  NO_SHOW
+}
+
+enum InventoryMovementType {
+  OPENING
+  PURCHASE
+  SALE
+  ADJUSTMENT
+  RETURN
+  WASTE
+}
+
+model User {
+  id          String   @id @default(cuid())
+  telegramId  BigInt   @unique
+  firstName   String?
+  lastName    String?
+  username    String?
+  languageCode String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  memberships BusinessMember[]
+  createdBusinesses Business[] @relation("BusinessCreator")
+
+  @@index([username])
+}
+
+model Business {
+  id          String       @id @default(cuid())
+  name        String
+  slug        String       @unique
+  type        BusinessType
+  phone       String?
+  email       String?
+  address     String?
+  currency    String       @default("USD")
+  timezone    String       @default("Asia/Phnom_Penh")
+  isActive    Boolean      @default(true)
+  createdByUserId String
+  createdAt   DateTime     @default(now())
+  updatedAt   DateTime     @updatedAt
+
+  createdBy   User @relation("BusinessCreator", fields: [createdByUserId], references: [id], onDelete: Restrict)
+  members     BusinessMember[]
+  subscription Subscription?
+  categories  Category[]
+  products    Product[]
+  customers   Customer[]
+  orders      Order[]
+  payments    Payment[]
+  inventoryItems InventoryItem[]
+  inventoryMovements InventoryMovement[]
+  bookings    Booking[]
+
+  @@index([type, isActive])
+  @@index([createdByUserId])
+}
+
+model BusinessMember {
+  id         String     @id @default(cuid())
+  businessId String
+  userId     String
+  role       MemberRole @default(STAFF)
+  isActive   Boolean    @default(true)
+  createdAt  DateTime   @default(now())
+  updatedAt  DateTime   @updatedAt
+
+  business Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  user     User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([businessId, userId])
+  @@index([userId, isActive])
+}
+
+model Plan {
+  id          String   @id @default(cuid())
+  code        String   @unique
+  name        String
+  monthlyPrice Decimal @db.Decimal(10, 2)
+  annualPrice  Decimal @db.Decimal(10, 2)
+  isActive    Boolean  @default(true)
+  entitlements Json
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  subscriptions Subscription[]
+}
+
+model Subscription {
+  id                   String             @id @default(cuid())
+  businessId           String             @unique
+  planId               String
+  status               SubscriptionStatus @default(TRIALING)
+  billingInterval      BillingInterval?
+  priceAtSignup        Decimal?           @db.Decimal(10, 2)
+  currency             String             @default("USD")
+  currentPeriodStart   DateTime?
+  currentPeriodEnd     DateTime?
+  cancelAtPeriodEnd    Boolean            @default(false)
+  earlyAdopter         Boolean            @default(false)
+  externalCustomerId   String?
+  externalSubscriptionId String?          @unique
+  createdAt            DateTime           @default(now())
+  updatedAt            DateTime           @updatedAt
+
+  business Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  plan     Plan     @relation(fields: [planId], references: [id], onDelete: Restrict)
+
+  @@index([status, currentPeriodEnd])
+}
+
+model Category {
+  id         String   @id @default(cuid())
+  businessId String
+  name       String
+  sortOrder  Int      @default(0)
+  isActive   Boolean  @default(true)
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  business Business  @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  products Product[]
+
+  @@unique([businessId, id])
+  @@unique([businessId, name])
+  @@index([businessId, isActive, sortOrder])
+}
+
+model Product {
+  id          String        @id @default(cuid())
+  businessId  String
+  categoryId  String?
+  name        String
+  description String?
+  sku         String?
+  price       Decimal       @db.Decimal(12, 2)
+  imageUrl    String?
+  status      ProductStatus @default(DRAFT)
+  trackInventory Boolean    @default(false)
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+
+  business Business  @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  category Category? @relation(fields: [businessId, categoryId], references: [businessId, id], onDelete: SetNull)
+  orderItems OrderItem[]
+  inventoryItem InventoryItem?
+
+  @@unique([businessId, id])
+  @@unique([businessId, sku])
+  @@index([businessId, status])
+  @@index([businessId, categoryId])
+}
+
+model Customer {
+  id          String   @id @default(cuid())
+  businessId  String
+  telegramId  BigInt?
+  firstName   String?
+  lastName    String?
+  displayName String?
+  phone       String?
+  email       String?
+  notes       String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  business Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  orders   Order[]
+  bookings Booking[]
+
+  @@unique([businessId, id])
+  @@unique([businessId, telegramId])
+  @@index([businessId, phone])
+  @@index([businessId, createdAt])
+}
+
+model Order {
+  id           String      @id @default(cuid())
+  businessId   String
+  customerId   String?
+  orderNumber  String
+  status       OrderStatus @default(PENDING)
+  subtotal     Decimal     @db.Decimal(12, 2)
+  discount     Decimal     @default(0) @db.Decimal(12, 2)
+  total        Decimal     @db.Decimal(12, 2)
+  currency     String      @default("USD")
+  customerNote String?
+  createdAt    DateTime    @default(now())
+  updatedAt    DateTime    @updatedAt
+
+  business Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  customer Customer? @relation(fields: [businessId, customerId], references: [businessId, id], onDelete: SetNull)
+  items    OrderItem[]
+  payments Payment[]
+
+  @@unique([businessId, id])
+  @@unique([businessId, orderNumber])
+  @@index([businessId, status, createdAt])
+  @@index([businessId, customerId])
+}
+
+model OrderItem {
+  id          String   @id @default(cuid())
+  businessId  String
+  orderId     String
+  productId   String?
+  productName String
+  quantity    Decimal  @db.Decimal(12, 3)
+  unitPrice   Decimal  @db.Decimal(12, 2)
+  lineTotal   Decimal  @db.Decimal(12, 2)
+  createdAt   DateTime @default(now())
+
+  order   Order    @relation(fields: [businessId, orderId], references: [businessId, id], onDelete: Cascade)
+  product Product? @relation(fields: [businessId, productId], references: [businessId, id], onDelete: SetNull)
+
+  @@index([businessId, orderId])
+}
+
+model Payment {
+  id                String        @id @default(cuid())
+  businessId        String
+  orderId            String?
+  method             PaymentMethod
+  status             PaymentStatus @default(PENDING)
+  amount             Decimal       @db.Decimal(12, 2)
+  currency           String        @default("USD")
+  providerReference  String?
+  verifiedAt         DateTime?
+  settledAt          DateTime?
+  metadata           Json?
+  createdAt          DateTime      @default(now())
+  updatedAt          DateTime      @updatedAt
+
+  business Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  order    Order?   @relation(fields: [businessId, orderId], references: [businessId, id], onDelete: SetNull)
+
+  @@unique([businessId, id])
+  @@index([businessId, status, createdAt])
+  @@index([businessId, providerReference])
+}
+
+model InventoryItem {
+  id         String   @id @default(cuid())
+  businessId String
+  productId  String   @unique
+  quantity   Decimal  @default(0) @db.Decimal(12, 3)
+  unit       String   @default("unit")
+  lowStockAt Decimal? @db.Decimal(12, 3)
+  updatedAt  DateTime @updatedAt
+
+  business Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  product  Product  @relation(fields: [businessId, productId], references: [businessId, id], onDelete: Cascade)
+
+  @@unique([businessId, id])
+  @@index([businessId, quantity])
+}
+
+model InventoryMovement {
+  id          String                @id @default(cuid())
+  businessId  String
+  productId   String
+  type        InventoryMovementType
+  quantity    Decimal               @db.Decimal(12, 3)
+  reason      String?
+  referenceId String?
+  createdAt   DateTime              @default(now())
+
+  business Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+
+  @@index([businessId, productId, createdAt])
+}
+
+model Booking {
+  id          String        @id @default(cuid())
+  businessId  String
+  customerId  String?
+  reference   String
+  serviceName String
+  status      BookingStatus @default(REQUESTED)
+  startsAt    DateTime
+  endsAt      DateTime?
+  customerNote String?
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+
+  business Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  customer Customer? @relation(fields: [businessId, customerId], references: [businessId, id], onDelete: SetNull)
+
+  @@unique([businessId, id])
+  @@unique([businessId, reference])
+  @@index([businessId, startsAt, status])
+  @@index([businessId, customerId])
+}
