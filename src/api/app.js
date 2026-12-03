@@ -2668,10 +2668,12 @@ export function createApiServer({
           for (const item of orderItems) {
             if (!item.productId || !item.product?.trackInventory) continue;
             const quantity = Number(item.quantity);
-            const beforeStock = await tx.inventoryItem.findUnique({
-              where: { businessId_productId: { businessId: context.businessId, productId: item.productId } },
-              select: { quantity: true, lowStockAt: true },
-            });
+            const beforeStock = typeof tx.inventoryItem.findUnique === "function"
+              ? await tx.inventoryItem.findUnique({
+                  where: { businessId_productId: { businessId: context.businessId, productId: item.productId } },
+                  select: { quantity: true, lowStockAt: true },
+                })
+              : null;
             const wasLowStock = Boolean(beforeStock && beforeStock.lowStockAt !== null
               && Number(beforeStock.quantity) <= Number(beforeStock.lowStockAt));
             const stockChange = await tx.inventoryItem.updateMany({
@@ -2698,10 +2700,12 @@ export function createApiServer({
                 referenceId: orderId,
               },
             });
-            const stockAfter = await tx.inventoryItem.findUnique({
-              where: { businessId_productId: { businessId: context.businessId, productId: item.productId } },
-              select: { quantity: true, lowStockAt: true, updatedAt: true },
-            });
+            const stockAfter = typeof tx.inventoryItem.findUnique === "function"
+              ? await tx.inventoryItem.findUnique({
+                  where: { businessId_productId: { businessId: context.businessId, productId: item.productId } },
+                  select: { quantity: true, lowStockAt: true, updatedAt: true },
+                })
+              : null;
             const becameLowStock = stockAfter?.lowStockAt !== null && stockAfter?.lowStockAt !== undefined
               && Number(stockAfter.quantity) <= Number(stockAfter.lowStockAt) && !wasLowStock;
             if (becameLowStock) await createSmartEventOutbox(tx, {
