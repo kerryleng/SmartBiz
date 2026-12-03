@@ -302,6 +302,44 @@ label{font-size:12px}
 
 
 
+
+/* SmartBiz color system — vibrant accents with calm, readable surfaces */
+:root{
+  --sb-blue:#3478f6;
+  --sb-violet:#8056d9;
+  --sb-teal:#0d9b8a;
+  --sb-orange:#e58a32;
+  --sb-pink:#d95d91;
+  --sb-green:#249b63;
+  --sb-blue-soft:color-mix(in srgb,#3478f6 11%,var(--tg-theme-bg-color,#fff));
+  --sb-violet-soft:color-mix(in srgb,#8056d9 11%,var(--tg-theme-bg-color,#fff));
+  --sb-teal-soft:color-mix(in srgb,#0d9b8a 11%,var(--tg-theme-bg-color,#fff));
+  --sb-orange-soft:color-mix(in srgb,#e58a32 13%,var(--tg-theme-bg-color,#fff));
+}
+.brand{color:var(--sb-blue)}
+#primary-nav button{transition:background-color .18s ease,border-color .18s ease,color .18s ease}
+#primary-nav button[data-group="home"]{--nav-accent:var(--sb-blue);--nav-soft:var(--sb-blue-soft)}
+#primary-nav button[data-group="manage"]{--nav-accent:var(--sb-teal);--nav-soft:var(--sb-teal-soft)}
+#primary-nav button[data-group="customers"]{--nav-accent:var(--sb-violet);--nav-soft:var(--sb-violet-soft)}
+#primary-nav button[data-group="more"]{--nav-accent:var(--sb-orange);--nav-soft:var(--sb-orange-soft)}
+#primary-nav button[aria-current="page"]{background:var(--nav-soft);border-color:color-mix(in srgb,var(--nav-accent) 42%,transparent);color:var(--nav-accent);font-weight:700}
+#primary-nav button:active{filter:brightness(.97)}
+.home-hero{background:linear-gradient(125deg,color-mix(in srgb,var(--sb-blue) 14%,var(--sb-card)),color-mix(in srgb,var(--sb-violet) 10%,var(--sb-card)));border-color:color-mix(in srgb,var(--sb-blue) 22%,var(--sb-border))}
+.stat:nth-child(4n+1){background:linear-gradient(145deg,var(--sb-blue-soft),var(--sb-card));border-color:color-mix(in srgb,var(--sb-blue) 25%,var(--sb-border))}
+.stat:nth-child(4n+2){background:linear-gradient(145deg,var(--sb-teal-soft),var(--sb-card));border-color:color-mix(in srgb,var(--sb-teal) 25%,var(--sb-border))}
+.stat:nth-child(4n+3){background:linear-gradient(145deg,var(--sb-violet-soft),var(--sb-card));border-color:color-mix(in srgb,var(--sb-violet) 25%,var(--sb-border))}
+.stat:nth-child(4n){background:linear-gradient(145deg,var(--sb-orange-soft),var(--sb-card));border-color:color-mix(in srgb,var(--sb-orange) 28%,var(--sb-border))}
+.stat b{color:var(--tg-theme-text-color,#17202a)}
+.smart-ai-panel{background:linear-gradient(135deg,color-mix(in srgb,var(--sb-violet) 12%,var(--sb-card)),color-mix(in srgb,var(--sb-blue) 9%,var(--sb-card)));border:1px solid color-mix(in srgb,var(--sb-violet) 24%,var(--sb-border))}
+.smart-review-panel{background:linear-gradient(135deg,var(--sb-teal-soft),var(--sb-card));border-color:color-mix(in srgb,var(--sb-teal) 22%,var(--sb-border))}
+.booking-calendar-header{background:linear-gradient(120deg,var(--sb-blue-soft),var(--sb-teal-soft))}
+#new-workspace{background:linear-gradient(110deg,var(--sb-blue),#5a65d8);color:#fff;border-color:transparent}
+button.primary{background:linear-gradient(110deg,var(--sb-blue),#5a65d8);border-color:transparent;color:#fff}
+button.secondary{border-color:var(--sb-border)}
+button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:2px solid var(--sb-blue);outline-offset:2px}
+.workspace-card{border-left:3px solid color-mix(in srgb,var(--sb-blue) 65%,transparent)}
+@media(prefers-reduced-motion:reduce){#primary-nav button{transition:none}}
+
 /* SmartBiz merchant mobile UX v4 — consolidated final layout layer */
 :root{
   --sb-radius:16px;
