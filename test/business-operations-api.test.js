@@ -195,6 +195,167 @@ test("public service availability returns future slots for the selected service 
   await app.close();
 });
 
+test("public service booking lifecycle blocks occupied slots and cancellation reopens availability", async () => {
+  const prisma = basePrisma();
+  const bookings = [];
+  const customers = [];
+  prisma.business = { findFirst: async ({ where }) => {
+    assert.deepEqual(where, { slug: "demo-service", isActive: true });
+    return { id: "tenant-one", type: "SERVICE", timezone: "Asia/Phnom_Penh" };
+  } };
+  prisma.product = { findFirst: async ({ where }) => {
+    assert.deepEqual(where, { id: "service-one", businessId: "tenant-one", status: "ACTIVE" });
+    return { id: "service-one", name: "Consultation", durationMinutes: 60 };
+  } };
+  prisma.businessAvailability = { findFirst: async ({ where }) => {
+    assert.deepEqual(where, { businessId: "tenant-one", weekday: 1 });
+    return { weekday: 1, openTime: "09:00", closeTime: "12:00", isClosed: false };
+  } };
+  prisma.booking = {
+    findMany: async ({ where }) => bookings
+      .filter((booking) => booking.businessId === where.businessId
+        && booking.status !== "CANCELED"
+        && booking.startsAt < where.startsAt.lt
+        && booking.startsAt < where.OR[0].endsAt.gt
+        && booking.endsAt > where.OR[0].endsAt.gt)
+      .map(({ startsAt, endsAt }) => ({ startsAt, endsAt })),
+    updateMany: async ({ where, data }) => {
+      const booking = bookings.find((item) => item.id === where.id
+        && item.businessId === where.businessId
+        && where.status.in.includes(item.status));
+      if (!booking) return { count: 0 };
+      booking.status = data.status;
+      return { count: 1 };
+    },
+    findFirst: async ({ where }) => {
+      const booking = bookings.find((item) => item.id === where.id && item.businessId === where.businessId);
+      return booking ? { ...booking, customer: customers.find((item) => item.id === booking.customerId) } : null;
+    },
+  };
+  prisma.$transaction = async (callback, options) => {
+    assert.deepEqual(options, { isolationLevel: "Serializable" });
+    return callback({
+      booking: {
+        findFirst: async ({ where }) => bookings.find((item) => item.businessId === where.businessId
+          && item.status !== "CANCELED"
+          && item.startsAt < where.startsAt.lt
+          && item.endsAt > where.endsAt.gt) || null,
+        create: async ({ data }) => {
+          const booking = { id: `booking-${bookings.length + 1}`, ...data, status: "REQUESTED" };
+          bookings.push(booking);
+          return {
+            id: booking.id, reference: booking.reference, serviceName: booking.serviceName,
+            startsAt: booking.startsAt, endsAt: booking.endsAt, status: booking.status,
+          };
+        },
+      },
+      customer: {
+        findFirst: async ({ where }) => customers.find((item) => item.businessId === where.businessId && item.phone === where.phone) || null,
+        create: async ({ data }) => {
+          const customer = { id: `customer-${customers.length + 1}`, ...data };
+          customers.push(customer);
+          return { id: customer.id };
+        },
+      },
+    });
+  };
+
+  const app = createApiServer({ prisma, botToken: token });
+  const availabilityUrl = "/api/v1/public/stores/demo-service/availability?serviceId=service-one&date=2027-01-04";
+  const before = await app.inject({ method: "GET", url: availabilityUrl });
+  assert.equal(before.statusCode, 200, before.body);
+  assert.ok(before.json().slots.includes("09:00"));
+
+  const requested = await app.inject({
+    method: "POST",
+    url: "/api/v1/public/stores/demo-service/bookings",
+    payload: {
+      serviceId: "service-one", date: "2027-01-04", time: "09:00",
+      customerName: "Test Customer", customerPhone: "+855 12 345 678",
+      customerNote: "Please call on arrival",
+    },
+  });
+  assert.equal(requested.statusCode, 201, requested.body);
+  assert.equal(requested.json().booking.status, "REQUESTED");
+  assert.equal(customers.length, 1);
+  assert.equal(customers[0].businessId, "tenant-one");
+  assert.equal(customers[0].phone, "+85512345678");
+  assert.equal(bookings.length, 1);
+
+  const occupied = await app.inject({ method: "GET", url: availabilityUrl });
+  assert.equal(occupied.statusCode, 200, occupied.body);
+  assert.ok(!occupied.json().slots.includes("09:00"));
+
+  const confirmed = await app.inject({
+    method: "PATCH",
+    url: `/api/v1/businesses/tenant-one/bookings/${requested.json().booking.id}/status`,
+    headers,
+    payload: { status: "CONFIRMED" },
+  });
+  assert.equal(confirmed.statusCode, 200, confirmed.body);
+  assert.equal(confirmed.json().status, "CONFIRMED");
+
+  const canceled = await app.inject({
+    method: "PATCH",
+    url: `/api/v1/businesses/tenant-one/bookings/${requested.json().booking.id}/status`,
+    headers,
+    payload: { status: "CANCELED" },
+  });
+  assert.equal(canceled.statusCode, 200, canceled.body);
+  assert.equal(canceled.json().status, "CANCELED");
+
+  const reopened = await app.inject({ method: "GET", url: availabilityUrl });
+  assert.equal(reopened.statusCode, 200, reopened.body);
+  assert.ok(reopened.json().slots.includes("09:00"));
+  await app.close();
+});
+
+test("public booking rejects a slot taken between availability lookup and transaction", async () => {
+  const prisma = basePrisma();
+  prisma.business = { findFirst: async () => ({
+    id: "tenant-one", type: "SERVICE", timezone: "Asia/Phnom_Penh",
+  }) };
+  prisma.product = { findFirst: async () => ({
+    id: "service-one", name: "Consultation", durationMinutes: 60,
+  }) };
+  prisma.businessAvailability = { findFirst: async () => ({
+    weekday: 1, openTime: "09:00", closeTime: "12:00", isClosed: false,
+  }) };
+  prisma.booking = { findMany: async () => [] };
+  let customerLookupCalled = false;
+  prisma.$transaction = async (callback, options) => {
+    assert.deepEqual(options, { isolationLevel: "Serializable" });
+    return callback({
+      booking: {
+        findFirst: async ({ where }) => {
+          assert.equal(where.businessId, "tenant-one");
+          assert.equal(where.status.not, "CANCELED");
+          return { id: "concurrent-booking" };
+        },
+        create: async () => { throw new Error("conflicting slot must not be created"); },
+      },
+      customer: {
+        findFirst: async () => { customerLookupCalled = true; return null; },
+        create: async () => { throw new Error("customer must not be created for a conflict"); },
+      },
+    });
+  };
+  const app = createApiServer({ prisma, botToken: token });
+  const response = await app.inject({
+    method: "POST",
+    url: "/api/v1/public/stores/demo-service/bookings",
+    payload: {
+      serviceId: "service-one", date: "2027-01-04", time: "09:00",
+      customerName: "Test Customer", customerPhone: "+85512345678",
+    },
+  });
+  assert.equal(response.statusCode, 409);
+  assert.equal(response.json().error, "booking_slot_unavailable");
+  assert.equal(customerLookupCalled, false);
+  await app.close();
+});
+
+
 
 test("service booking intelligence returns tenant-scoped demand, repeat-visit and attendance insights", async () => {
   const prisma = basePrisma();
