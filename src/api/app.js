@@ -879,6 +879,39 @@ export function createApiServer({
     }));
   });
 
+  // User-level interface language preference. Khmer is the default for Cambodian merchants.
+  app.get("/api/v1/me/preferences", async (request, reply) => {
+    let identity;
+    try { identity = await identityFromRequest(request); }
+    catch { return sendError(reply, 401, "unauthorized"); }
+    const user = await prisma.user.findUnique({
+      where: { telegramId: BigInt(identity.telegramId) },
+      select: { preferredLanguage: true },
+    });
+    return { language: user?.preferredLanguage || "km" };
+  });
+
+  app.put("/api/v1/me/preferences", async (request, reply) => {
+    let identity;
+    try { identity = await identityFromRequest(request); }
+    catch { return sendError(reply, 401, "unauthorized"); }
+    const body = parse(z.object({ language: z.enum(["km", "en"]) }).strict(), request.body);
+    if (!body) return sendError(reply, 400, "invalid_request");
+    await prisma.user.upsert({
+      where: { telegramId: BigInt(identity.telegramId) },
+      create: {
+        telegramId: BigInt(identity.telegramId),
+        firstName: identity.user.firstName,
+        lastName: identity.user.lastName,
+        username: identity.user.username,
+        languageCode: identity.user.languageCode,
+        preferredLanguage: body.language,
+      },
+      update: { preferredLanguage: body.language },
+    });
+    return { language: body.language };
+  });
+
   // Merchant onboarding creates the owner and tenant atomically. The plan is server-selected.
   app.post("/api/v1/onboarding", async (request, reply) => {
     let identity;

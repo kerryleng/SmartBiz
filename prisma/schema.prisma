@@ -175,6 +175,7 @@ model User {
   lastName    String?
   username    String?
   languageCode String?
+  preferredLanguage String @default("km")
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 

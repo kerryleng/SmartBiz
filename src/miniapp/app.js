@@ -1,7 +1,59 @@
 (() => {
   const webApp = window.Telegram?.WebApp;
   const $ = (id) => document.getElementById(id);
-  const state = { initData: webApp?.initData || "", businesses: [], business: null, view: "overview", editingProductId: null };
+  const state = { initData: webApp?.initData || "", businesses: [], business: null, view: "overview", editingProductId: null, language: "km" };
+  const translations = {
+    "Overview":"ទិដ្ឋភាពទូទៅ","Orders":"ការបញ្ជាទិញ","Payments":"ការទូទាត់","Appointments":"ការណាត់ជួប",
+    "Catalog":"កាតាឡុក","Inventory":"សារពើភ័ណ្ឌ","Customer list":"បញ្ជីអតិថិជន","Segments & activity":"ក្រុមអតិថិជន និងសកម្មភាព",
+    "Loyalty":"សមាជិកភាព និងរង្វាន់","Campaigns":"យុទ្ធនាការផ្សព្វផ្សាយ","Retention":"ការរក្សាអតិថិជន","Analytics":"ការវិភាគ",
+    "Billing & plans":"វិក្កយបត្រ និងគម្រោង","Business profile":"ព័ត៌មានអាជីវកម្ម","Online store":"ហាងអនឡាញ",
+    "Booking availability":"ម៉ោងទទួលការកក់","Smart Reports":"របាយការណ៍ឆ្លាតវៃ","Smart Alerts":"ការជូនដំណឹងឆ្លាតវៃ",
+    "Notifications":"ការជូនដំណឹង","Settings":"ការកំណត់","Switch":"ប្តូរអាជីវកម្ម","Home":"ទំព័រដើម",
+    "Sales":"ការលក់","Customers":"អតិថិជន","Growth":"កំណើន","Intelligence":"ព័ត៌មានឆ្លាតវៃ",
+    "Calendar":"ប្រតិទិន","Clients":"អតិថិជន","Services":"សេវាកម្ម","Menu":"មុខម្ហូប",
+    "Menu items":"មុខម្ហូប","Products":"ផលិតផល","Add product":"បន្ថែមផលិតផល","Add service":"បន្ថែមសេវាកម្ម",
+    "Add menu item":"បន្ថែមមុខម្ហូប","Add item":"បន្ថែមធាតុ","Nothing here yet.":"មិនទាន់មានទិន្នន័យនៅឡើយទេ។",
+    "Loading…":"កំពុងផ្ទុក…","Loading analytics…":"កំពុងផ្ទុកការវិភាគ…","Analysing business activity…":"កំពុងវិភាគសកម្មភាពអាជីវកម្ម…",
+    "Last 7 days":"៧ ថ្ងៃចុងក្រោយ","Last 30 days":"៣០ ថ្ងៃចុងក្រោយ","Last 90 days":"៩០ ថ្ងៃចុងក្រោយ",
+    "Reporting period":"រយៈពេលរបាយការណ៍","Recommended next actions":"សកម្មភាពដែលណែនាំបន្ទាប់",
+    "Top-selling products":"ផលិតផលលក់ដាច់ជាងគេ","Booking performance":"លទ្ធផលការកក់",
+    "Booking availability":"ម៉ោងទទួលការកក់","Save weekly hours":"រក្សាទុកម៉ោងប្រចាំសប្តាហ៍",
+    "Save alert preferences":"រក្សាទុកការកំណត់ការជូនដំណឹង","Enable Smart Alerts":"បើកការជូនដំណឹងឆ្លាតវៃ",
+    "In-app notifications":"ការជូនដំណឹងក្នុងកម្មវិធី","Telegram notifications":"ការជូនដំណឹងតាម Telegram",
+    "Notification language":"ភាសាការជូនដំណឹង","Quiet hours":"ម៉ោងស្ងាត់","Event preferences":"ការកំណត់ព្រឹត្តិការណ៍",
+    "New order":"ការបញ្ជាទិញថ្មី","Order status updated":"បានធ្វើបច្ចុប្បន្នភាពស្ថានភាពការបញ្ជាទិញ",
+    "Order cancelled":"ការបញ្ជាទិញត្រូវបានលុបចោល","Payment confirmed":"បានបញ្ជាក់ការទូទាត់",
+    "New customer":"អតិថិជនថ្មី","Low stock":"ស្តុកជិតអស់","New booking":"ការកក់ថ្មី",
+    "Booking status updated":"បានធ្វើបច្ចុប្បន្នភាពស្ថានភាពការកក់","Booking cancelled":"ការកក់ត្រូវបានលុបចោល",
+    "Send test Telegram notification":"ផ្ញើសារសាកល្បងតាម Telegram","Notification center":"មជ្ឈមណ្ឌលការជូនដំណឹង",
+    "You are all caught up. New orders, bookings and business updates will appear here.":"អ្នកបានមើលព័ត៌មានថ្មីៗទាំងអស់ហើយ។ ការបញ្ជាទិញ ការកក់ និងព័ត៌មានអាជីវកម្មថ្មីៗនឹងបង្ហាញនៅទីនេះ។",
+    "Mark as read":"សម្គាល់ថាបានអាន","Save":"រក្សាទុក","Cancel":"បោះបង់","Back":"ត្រឡប់ក្រោយ",
+    "Create your workspace":"បង្កើតកន្លែងធ្វើការអាជីវកម្ម","Business name":"ឈ្មោះអាជីវកម្ម",
+    "Business type":"ប្រភេទអាជីវកម្ម","Phone (optional)":"លេខទូរស័ព្ទ (មិនចាំបាច់)",
+    "Default currency":"រូបិយប័ណ្ណលំនាំដើម","Create free workspace":"បង្កើតគណនីអាជីវកម្មឥតគិតថ្លៃ",
+    "Select a business":"ជ្រើសរើសអាជីវកម្ម","Create another business":"បង្កើតអាជីវកម្មមួយទៀត",
+    "Restaurant or cafe":"ភោជនីយដ្ឋាន ឬហាងកាហ្វេ","Online seller":"អ្នកលក់អនឡាញ",
+    "Healthcare clinic":"គ្លីនិកសុខភាព","Service business":"អាជីវកម្មសេវាកម្ម","Other business":"អាជីវកម្មផ្សេងៗ",
+    "Start with the basics. You can add products, customers and staff after creating your workspace.":"ចាប់ផ្តើមជាមួយព័ត៌មានមូលដ្ឋាន។ អ្នកអាចបន្ថែមផលិតផល អតិថិជន និងបុគ្គលិកបន្ទាប់ពីបង្កើតគណនីអាជីវកម្ម។",
+    "CURRENT BUSINESS":"អាជីវកម្មបច្ចុប្បន្ន","Business workspace":"កន្លែងគ្រប់គ្រងអាជីវកម្ម",
+    "Manage your business operations securely from Telegram.":"គ្រប់គ្រងប្រតិបត្តិការអាជីវកម្មរបស់អ្នកដោយសុវត្ថិភាពតាម Telegram។",
+    "Connecting securely to SmartBiz…":"កំពុងភ្ជាប់ទៅ SmartBiz ដោយសុវត្ថិភាព…",
+    "Language":"ភាសា","Khmer":"ខ្មែរ","English":"អង់គ្លេស","Client list":"បញ្ជីអតិថិជន",
+    "Client insights":"ព័ត៌មានអតិថិជន","Revenue & retention analytics":"ការវិភាគចំណូល និងការរក្សាអតិថិជន",
+    "Completed-order revenue":"ចំណូលពីការបញ្ជាទិញដែលបានបញ្ចប់","Customer retention":"ការរក្សាអតិថិជន",
+    "Campaign performance":"លទ្ធផលយុទ្ធនាការ","Loyalty engagement":"ការចូលរួមកម្មវិធីសមាជិកភាព",
+    "Completed revenue":"ចំណូលដែលបានបញ្ចប់","New customers":"អតិថិជនថ្មី","Bookings in period":"ការកក់ក្នុងរយៈពេលនេះ",
+    "Awaiting confirmation":"រង់ចាំការបញ្ជាក់","Completed appointments":"ការណាត់ជួបដែលបានបញ្ចប់",
+    "Upcoming bookings":"ការកក់នាពេលខាងមុខ","Most requested services":"សេវាកម្មដែលមានអ្នកស្នើច្រើន",
+    "Peak booking patterns":"ពេលវេលាកក់ដែលមានតម្រូវការខ្ពស់","Smart AI recommendations":"ការណែនាំឆ្លាតវៃ",
+    "Start with the basics.":"ចាប់ផ្តើមពីព័ត៌មានមូលដ្ឋាន។",
+    "Please open SmartBiz from your Telegram bot to continue.":"សូមបើក SmartBiz តាមរយៈ Telegram bot របស់អ្នក ដើម្បីបន្ត។",
+    "Creating your workspace…":"កំពុងបង្កើតកន្លែងគ្រប់គ្រងអាជីវកម្ម…",
+    "Workspace created. Loading your businesses…":"បានបង្កើតកន្លែងគ្រប់គ្រងរួចរាល់។ កំពុងផ្ទុកអាជីវកម្មរបស់អ្នក…",
+    "Select a business":"ជ្រើសរើសអាជីវកម្ម","Back":"ត្រឡប់ក្រោយ","Create another business":"បង្កើតអាជីវកម្មមួយទៀត"
+  };
+  const t = (value) => state.language === "km" && typeof value === "string"
+    ? (translations[value] || value) : value;
   const sections = ["loading", "workspace-picker", "onboarding", "dashboard"];
   const navigationSections = {
     home: [{ view: "overview", label: "Overview" }],
@@ -18,10 +70,10 @@
   if (webApp) { webApp.ready(); webApp.expand(); }
 
   function show(id) { sections.forEach((key) => $(key).classList.toggle("hidden", key !== id)); }
-  function message(text, kind = "") { $("dashboard-message").textContent = text; $("dashboard-message").className = kind; }
+  function message(text, kind = "") { $("dashboard-message").textContent = t(text); $("dashboard-message").className = kind; }
   function node(tag, text, className) {
     const el = document.createElement(tag);
-    if (text !== undefined) el.textContent = String(text);
+    if (text !== undefined) el.textContent = String(t(String(text)));
     if (className) el.className = className;
     return el;
   }
@@ -66,16 +118,16 @@
     const homeButton = document.querySelector('#primary-nav [data-group="home"]');
     const salesButton = document.querySelector('#primary-nav [data-group="sales"]');
     const customersButton = document.querySelector('#primary-nav [data-group="customers"]');
-    if (homeButton) homeButton.textContent = serviceBusiness ? "Calendar" : "Home";
-    if (salesButton) salesButton.textContent = serviceBusiness ? "Appointments" : "Sales";
-    if (catalogButton) catalogButton.textContent = serviceBusiness ? "Services" : catalogLabels().primary;
-    if (customersButton) customersButton.textContent = serviceBusiness ? "Clients" : "Customers";
+    if (homeButton) homeButton.textContent = t(serviceBusiness ? "Calendar" : "Home");
+    if (salesButton) salesButton.textContent = t(serviceBusiness ? "Appointments" : "Sales");
+    if (catalogButton) catalogButton.textContent = t(serviceBusiness ? "Services" : catalogLabels().primary);
+    if (customersButton) customersButton.textContent = t(serviceBusiness ? "Clients" : "Customers");
     sectionNav.hidden = items.length <= 1;
     items.forEach((item) => {
-      const label = item.view === "products" ? catalogLabels().plural
-        : serviceBusiness && item.view === "customers" ? "Client list"
-        : serviceBusiness && item.view === "crm" ? "Client insights"
-        : item.label;
+      const label = item.view === "products" ? t(catalogLabels().plural)
+        : serviceBusiness && item.view === "customers" ? t("Client list")
+        : serviceBusiness && item.view === "crm" ? t("Client insights")
+        : t(item.label);
       const button = node("button", label, "secondary");
       button.type = "button";
       button.setAttribute("aria-current", item.view === view ? "page" : "false");
@@ -172,8 +224,55 @@
       if (open) content.querySelector("input:not([type='hidden']), select, textarea")?.focus({ preventScroll: true });
     });
   }
+  function applyLanguage() {
+    document.documentElement.lang = state.language;
+    document.documentElement.dir = "ltr";
+    document.body.classList.toggle("language-km", state.language === "km");
+    const selector = $("language-selector");
+    if (selector) selector.value = state.language;
+    const headerTitle = document.querySelector("header h1");
+    const headerDescription = document.querySelector("header p");
+    if (headerTitle) headerTitle.textContent = t("Business workspace");
+    if (headerDescription) headerDescription.textContent = t("Manage your business operations securely from Telegram.");
+    const loading = $("loading");
+    if (loading) loading.textContent = t("Connecting securely to SmartBiz…");
+    const onboardingCopy = {
+      "workspace-picker h2": "Select a business", "onboarding h2": "Create your workspace",
+      "onboarding .muted": "Start with the basics. You can add products, customers and staff after creating your workspace.",
+      "back-picker": "Back", "submit-button": "Create free workspace",
+      "new-workspace": "+ Create another business"
+    };
+    Object.entries(onboardingCopy).forEach(([selector, value]) => {
+      const element = document.querySelector(selector.startsWith("#") ? selector : "#" + selector);
+      if (element) element.textContent = t(value);
+    });
+    const labels = { "business-name":"Business name", "business-type":"Business type", "business-phone":"Phone (optional)", "business-currency":"Default currency" };
+    Object.entries(labels).forEach(([id, value]) => { const label = document.querySelector(`label[for="${id}"]`); if (label) label.textContent = t(value); });
+    renderNavigation(state.navGroup || "home", state.view);
+  }
+
+  async function changeLanguage(language) {
+    if (!["km", "en"].includes(language)) return;
+    state.language = language;
+    applyLanguage();
+    try {
+      await api("/api/v1/me/preferences", {
+        method: "PUT", body: JSON.stringify({ language }),
+      });
+      if (state.business) await renderView();
+      else await loadBusinesses();
+    } catch (error) {
+      message(error.message, "error");
+    }
+  }
+
   async function loadBusinesses() {
     show("loading");
+    try {
+      const preferences = await api("/api/v1/me/preferences");
+      state.language = preferences.language === "en" ? "en" : "km";
+      applyLanguage();
+    } catch { state.language = "km"; applyLanguage(); }
     const businesses = await api("/api/v1/me/businesses");
     state.businesses = businesses;
     if (!businesses.length) { show("onboarding"); return; }
@@ -2525,6 +2624,8 @@
     setView(button.dataset.group === "sales" && ["SERVICE", "CLINIC"].includes(state.business?.type)
       ? "bookings" : defaultViews[button.dataset.group] || "overview")));
   $("settings-nav").addEventListener("click", () => setView("billing"));
+  $("language-selector").addEventListener("change", (event) => changeLanguage(event.target.value));
+
 
   if (!state.initData) {
     show("loading");

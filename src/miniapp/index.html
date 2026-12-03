@@ -1,11 +1,11 @@
 <!doctype html>
-<html lang="en">
+<html lang="km">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="color-scheme" content="light dark"><title>SmartBiz</title>
+<meta name="color-scheme" content="light dark"><link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link href="https://fonts.googleapis.com/css2?family=Noto+Sans+Khmer:wght@400;500;600;700;800&display=swap" rel="stylesheet"><title>SmartBiz</title>
 <script src="https://telegram.org/js/telegram-web-app.js"></script><script src="/app.js" defer></script>
 <style>
-:root{font-family:system-ui,-apple-system,"Segoe UI",sans-serif;color-scheme:light dark}
+:root{font-family:system-ui,-apple-system,"Segoe UI",sans-serif;color-scheme:light dark}body.language-km,body.language-km button,body.language-km input,body.language-km select,body.language-km textarea{font-family:"Noto Sans Khmer",system-ui,sans-serif}body.language-km{line-height:1.55}body.language-km button{line-height:1.45}#language-selector{width:auto;min-width:84px;padding:8px 7px;font-size:12px;border-radius:9px}
 *{box-sizing:border-box}body{margin:0;background:var(--tg-theme-bg-color,#f4f6f8);color:var(--tg-theme-text-color,#17202a)}
 main{width:min(100% - 28px,620px);margin:auto;padding:22px 0 calc(28px + env(safe-area-inset-bottom))}
 .brand{font-size:12px;letter-spacing:.14em;font-weight:850;color:var(--tg-theme-button-color,#2878d0)}
@@ -20,7 +20,7 @@ button:disabled{opacity:.55}.primary{width:100%;margin-top:16px}.secondary{backg
 .workspace-card{display:flex;justify-content:space-between;align-items:center;gap:12px;text-align:left;width:100%;color:inherit;border:1px solid var(--tg-theme-hint-color,#ccd2da);background:var(--tg-theme-secondary-bg-color,#fff);margin:8px 0}
 .workspace-card strong,.workspace-card small{display:block}.workspace-card small{color:var(--tg-theme-hint-color,#687386);margin-top:4px}
 .topline{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:14px}
-#primary-nav{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:6px;margin:14px 0 8px}
+#primary-nav{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:6px;margin:14px 0 8px}
 #primary-nav button{min-width:0;padding:10px 3px;font-size:11px;white-space:nowrap}
 #primary-nav button[aria-current="page"]{outline:2px solid var(--tg-theme-button-color,#2878d0)}
 #section-nav{display:flex;gap:8px;overflow-x:auto;scrollbar-width:thin;margin:0 0 14px;padding:0 0 5px}
@@ -166,7 +166,7 @@ input[type="checkbox"]{width:auto;min-width:20px;min-height:20px;vertical-align:
 <label for="business-currency">Default currency</label><select id="business-currency" name="currency"><option value="USD">USD — US Dollar</option><option value="KHR">KHR — Cambodian Riel</option></select>
 <button id="submit-button" class="primary" type="submit">Create free workspace</button><p id="message" role="status" aria-live="polite"></p></form></section>
 <section id="dashboard" class="hidden">
-<div class="panel"><div class="topline"><div><div class="muted">CURRENT BUSINESS</div><h2 id="business-name-heading">Workspace</h2><div id="business-meta" class="muted"></div></div><div class="top-actions"><button id="settings-nav" class="secondary" type="button">Settings</button><button id="switch-workspace" class="secondary" type="button">Switch</button></div></div>
+<div class="panel"><div class="topline"><div><div class="muted">CURRENT BUSINESS</div><h2 id="business-name-heading">Workspace</h2><div id="business-meta" class="muted"></div></div><div class="top-actions"><select id="language-selector" aria-label="Language"><option value="km">ខ្មែរ</option><option value="en">English</option></select><button id="settings-nav" class="secondary" type="button">Settings</button><button id="switch-workspace" class="secondary" type="button">Switch</button></div></div>
 <div id="subscription-line" class="muted"></div></div>
 <nav id="primary-nav" aria-label="Main business areas">
 <button data-group="home" aria-current="page" type="button">Home</button>
