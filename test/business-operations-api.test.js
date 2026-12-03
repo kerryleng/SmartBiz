@@ -863,6 +863,7 @@ test("CRM customer list includes lifetime value and recent completed purchase hi
   assert.equal(response.statusCode, 200, response.body);
   assert.deepEqual(customerArgs.where, {
     businessId: "tenant-one",
+    id: { in: ["customer-repeat"] },
     OR: [
       { displayName: { contains: "Sokha", mode: "insensitive" } },
       { firstName: { contains: "Sokha", mode: "insensitive" } },
