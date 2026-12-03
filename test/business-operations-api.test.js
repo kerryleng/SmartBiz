@@ -796,9 +796,9 @@ test("CRM summary calculates customer segments from completed tenant orders only
   prisma.order = { groupBy: async (args) => {
     groupArgs = args;
     return [
-      { customerId: "customer-repeat", _count: { _all: 3 }, _sum: { total: "90.00" }, _max: { createdAt: recent } },
-      { customerId: "customer-new", _count: { _all: 1 }, _sum: { total: "10.00" }, _max: { createdAt: recent } },
-      { customerId: "customer-risk", _count: { _all: 2 }, _sum: { total: "20.00" }, _max: { createdAt: old } },
+      { customerId: "customer-repeat", currency: "USD", _count: { _all: 3 }, _sum: { total: "90.00" }, _max: { createdAt: recent } },
+      { customerId: "customer-new", currency: "USD", _count: { _all: 1 }, _sum: { total: "10.00" }, _max: { createdAt: recent } },
+      { customerId: "customer-risk", currency: "USD", _count: { _all: 2 }, _sum: { total: "20.00" }, _max: { createdAt: old } },
     ];
   } };
   const app = createApiServer({ prisma, botToken: token });
@@ -807,7 +807,7 @@ test("CRM summary calculates customer segments from completed tenant orders only
   });
   assert.equal(response.statusCode, 200, response.body);
   assert.deepEqual(countArgs.where, { businessId: "tenant-one" });
-  assert.deepEqual(groupArgs.by, ["customerId"]);
+  assert.deepEqual(groupArgs.by, ["customerId", "currency"]);
   assert.deepEqual(groupArgs.where, {
     businessId: "tenant-one", status: "COMPLETED", customerId: { not: null },
   });
@@ -818,7 +818,7 @@ test("CRM summary calculates customer segments from completed tenant orders only
     newCustomers: 1,
     atRiskCustomers: 1,
     purchasingCustomers: 3,
-    attributedSalesTotal: 120,
+    attributedSalesByCurrency: { USD: 120 },
     recencyWindowDays: 30,
   });
   await app.close();
@@ -846,7 +846,7 @@ test("CRM customer list includes lifetime value and recent completed purchase hi
   prisma.order = { groupBy: async (args) => {
     groupArgs = args;
     return [{
-      customerId: "customer-repeat", _count: { _all: 2 },
+      customerId: "customer-repeat", currency: "KHR", _count: { _all: 2 },
       _sum: { total: "75.00" }, _max: { createdAt: recent },
     }];
   } };
@@ -872,13 +872,14 @@ test("CRM customer list includes lifetime value and recent completed purchase hi
   assert.deepEqual(customerArgs.include.orders.where, {
     businessId: "tenant-one", status: "COMPLETED",
   });
+  assert.deepEqual(groupArgs.by, ["customerId", "currency"]);
   assert.deepEqual(groupArgs.where, {
     businessId: "tenant-one", status: "COMPLETED", customerId: { not: null },
   });
   assert.equal(response.json().length, 1);
   assert.equal(response.json()[0].segment, "REPEAT");
   assert.equal(response.json()[0].completedOrderCount, 2);
-  assert.equal(response.json()[0].lifetimeValue, 75);
+  assert.deepEqual(response.json()[0].lifetimeValueByCurrency, { KHR: 75 });
   assert.equal(response.json()[0].recentPurchases[0].orderNumber, "SB-NEW");
   assert.equal(response.json()[0].recentPurchases[0].items[0].productName, "Coffee");
   await app.close();
