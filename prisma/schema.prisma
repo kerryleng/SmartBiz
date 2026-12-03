@@ -97,6 +97,7 @@ model User {
   updatedAt   DateTime @updatedAt
 
   memberships BusinessMember[]
+  orderStatusChanges OrderStatusHistory[]
   createdBusinesses Business[] @relation("BusinessCreator")
 
   @@index([username])
@@ -270,11 +271,28 @@ model Order {
   customer Customer? @relation(fields: [businessId, customerId], references: [businessId, id], onDelete: NoAction)
   items    OrderItem[]
   payments Payment[]
+  statusHistory OrderStatusHistory[]
 
   @@unique([businessId, id])
   @@unique([businessId, orderNumber])
   @@index([businessId, status, createdAt])
   @@index([businessId, customerId])
+}
+
+model OrderStatusHistory {
+  id              String      @id @default(cuid())
+  businessId      String
+  orderId         String
+  previousStatus  OrderStatus?
+  newStatus       OrderStatus
+  changedByUserId String
+  createdAt       DateTime    @default(now())
+
+  order     Order @relation(fields: [businessId, orderId], references: [businessId, id], onDelete: Cascade)
+  changedBy User  @relation(fields: [changedByUserId], references: [id], onDelete: Restrict)
+
+  @@index([businessId, orderId, createdAt])
+  @@index([changedByUserId, createdAt])
 }
 
 model OrderItem {

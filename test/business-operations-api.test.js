@@ -19,7 +19,7 @@ const headers = { authorization: `tma ${signedInitData()}` };
 function basePrisma(role = "OWNER") {
   return {
     businessMember: { findFirst: async () => ({
-      businessId: "tenant-one", role, business: { id: "tenant-one", isActive: true },
+      businessId: "tenant-one", userId: "user-one", role, business: { id: "tenant-one", isActive: true },
     }) },
     subscription: { findUnique: async () => ({
       status: "ACTIVE",
@@ -27,6 +27,76 @@ function basePrisma(role = "OWNER") {
     }) },
   };
 }
+
+
+test("order status transitions are tenant-scoped and audited", async () => {
+  const prisma = basePrisma();
+  let history;
+  let updateArgs;
+  prisma.order = {
+    findFirst: async ({ where }) => {
+      assert.deepEqual(where, { id: "order-a", businessId: "tenant-one" });
+      return { id: "order-a", status: "PENDING" };
+    },
+  };
+  prisma.$transaction = async (callback, options) => {
+    assert.deepEqual(options, { isolationLevel: "Serializable" });
+    return callback({
+      order: {
+        updateMany: async (args) => {
+          updateArgs = args;
+          return { count: 1 };
+        },
+        findFirst: async () => ({ id: "order-a", businessId: "tenant-one", status: "CONFIRMED" }),
+      },
+      orderStatusHistory: {
+        create: async ({ data }) => { history = data; return { id: "history-a", ...data }; },
+      },
+    });
+  };
+  const app = createApiServer({ prisma, botToken: token });
+  const response = await app.inject({
+    method: "PATCH", url: "/api/v1/businesses/tenant-one/orders/order-a/status", headers,
+    payload: { status: "CONFIRMED" },
+  });
+  assert.equal(response.statusCode, 200);
+  assert.equal(response.json().status, "CONFIRMED");
+  assert.deepEqual(updateArgs, {
+    where: { id: "order-a", businessId: "tenant-one", status: "PENDING" },
+    data: { status: "CONFIRMED" },
+  });
+  assert.deepEqual(history, {
+    businessId: "tenant-one", orderId: "order-a",
+    previousStatus: "PENDING", newStatus: "CONFIRMED", changedByUserId: "user-one",
+  });
+  await app.close();
+});
+
+test("order status API rejects invalid transitions and prevents writes by staff", async () => {
+  const prisma = basePrisma();
+  let transactionCalled = false;
+  prisma.order = { findFirst: async () => ({ id: "order-a", status: "PENDING" }) };
+  prisma.$transaction = async () => { transactionCalled = true; throw new Error("must not run"); };
+  const app = createApiServer({ prisma, botToken: token });
+  const invalid = await app.inject({
+    method: "PATCH", url: "/api/v1/businesses/tenant-one/orders/order-a/status", headers,
+    payload: { status: "READY" },
+  });
+  assert.equal(invalid.statusCode, 409);
+  assert.equal(invalid.json().error, "invalid_status_transition");
+  assert.equal(transactionCalled, false);
+  await app.close();
+
+  const staffPrisma = basePrisma("STAFF");
+  staffPrisma.order = { findFirst: async () => { throw new Error("staff must be denied before order lookup"); } };
+  const staffApp = createApiServer({ prisma: staffPrisma, botToken: token });
+  const denied = await staffApp.inject({
+    method: "PATCH", url: "/api/v1/businesses/tenant-one/orders/order-a/status", headers,
+    payload: { status: "CONFIRMED" },
+  });
+  assert.equal(denied.statusCode, 403);
+  await staffApp.close();
+});
 
 test("product list is always scoped to the authenticated tenant", async () => {
   const prisma = basePrisma();

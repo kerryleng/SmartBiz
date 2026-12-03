@@ -94,6 +94,40 @@ test("merchant onboarding and tenant workflows persist safely in PostgreSQL", as
     assert.equal(orderResponse.statusCode, 201, orderResponse.body);
     assert.equal(Number(orderResponse.json().total), 5);
     assert.equal(orderResponse.json().items.length, 1);
+    assert.equal(orderResponse.json().status, "PENDING");
+    const createdOrderHistory = await prisma.orderStatusHistory.findMany({
+      where: { businessId: businessA.businessId, orderId: orderResponse.json().id },
+      orderBy: { createdAt: "asc" },
+    });
+    assert.equal(createdOrderHistory.length, 1);
+    assert.equal(createdOrderHistory[0].previousStatus, null);
+    assert.equal(createdOrderHistory[0].newStatus, "PENDING");
+
+    for (const status of ["CONFIRMED", "PREPARING", "READY", "COMPLETED"]) {
+      const statusChange = await app.inject({
+        method: "PATCH",
+        url: `/api/v1/businesses/${businessA.businessId}/orders/${orderResponse.json().id}/status`,
+        headers: ownerHeaders,
+        payload: { status },
+      });
+      assert.equal(statusChange.statusCode, 200, statusChange.body);
+      assert.equal(statusChange.json().status, status);
+    }
+    const fullOrderHistory = await prisma.orderStatusHistory.findMany({
+      where: { businessId: businessA.businessId, orderId: orderResponse.json().id },
+      orderBy: { createdAt: "asc" },
+    });
+    assert.deepEqual(fullOrderHistory.map((entry) => entry.newStatus), [
+      "PENDING", "CONFIRMED", "PREPARING", "READY", "COMPLETED",
+    ]);
+    const completedSummary = await app.inject({
+      method: "GET",
+      url: `/api/v1/businesses/${businessA.businessId}/dashboard/summary`,
+      headers: ownerHeaders,
+    });
+    assert.equal(completedSummary.statusCode, 200);
+    assert.equal(completedSummary.json().completedOrderCount, 1);
+    assert.equal(completedSummary.json().completedSalesTotal, 5);
 
     const crossTenantOrder = await app.inject({
       method: "POST", url: `/api/v1/businesses/${businessA.businessId}/orders`,

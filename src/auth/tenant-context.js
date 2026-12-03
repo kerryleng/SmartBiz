@@ -23,6 +23,7 @@ export async function resolveTenantContext({ prisma, telegramId, businessId }) {
     },
     select: {
       businessId: true,
+      userId: true,
       role: true,
       business: {
         select: { id: true, isActive: true },
@@ -36,6 +37,7 @@ export async function resolveTenantContext({ prisma, telegramId, businessId }) {
 
   return Object.freeze({
     businessId: membership.businessId,
+    userId: membership.userId,
     role: membership.role,
   });
 }

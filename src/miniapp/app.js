@@ -150,7 +150,75 @@
       if (!products.length) { form.append(node("p", "Add an active product before creating an order.")); submit.disabled = true; }
       else addLine();
       form.append(lines,addButton,submit);
-      root.append(form, listPanel("Orders", records, (x) => x.orderNumber || x.id, (x) => `${x.status} · ${state.business.currency} ${x.total}`));
+      const ordersPanel = node("section", undefined, "panel");
+      ordersPanel.append(node("h2", "Orders"));
+      if (!records.length) ordersPanel.append(node("p", "No orders yet."));
+      const transitions = {
+        PENDING: ["CONFIRMED", "CANCELED"],
+        CONFIRMED: ["PREPARING", "CANCELED"],
+        PREPARING: ["READY", "CANCELED"],
+        READY: ["COMPLETED", "CANCELED"],
+        COMPLETED: [],
+        CANCELED: [],
+      };
+      const canManageOrders = ["OWNER", "ADMIN", "MANAGER"].includes(state.business.role);
+      records.forEach((order) => {
+        const card = node("div", undefined, "item");
+        card.append(node("strong", order.orderNumber || order.id));
+        card.append(node("small", `${order.status} · ${state.business.currency} ${Number(order.total).toFixed(2)}`));
+        if (Array.isArray(order.items) && order.items.length) {
+          card.append(node("small", order.items.map((item) => `${item.productName} × ${Number(item.quantity)}`).join(" · ")));
+        }
+        const latest = order.statusHistory?.[0];
+        if (latest?.createdAt) {
+          const actor = latest.changedBy
+            ? [latest.changedBy.firstName, latest.changedBy.lastName].filter(Boolean).join(" ") || latest.changedBy.username
+            : "";
+          card.append(node("small", `Last status update: ${new Date(latest.createdAt).toLocaleString()}${actor ? ` · ${actor}` : ""}`));
+        }
+        const nextStatuses = transitions[order.status] || [];
+        if (canManageOrders && nextStatuses.length) {
+          const controls = node("div", undefined, "item");
+          const select = node("select");
+          const placeholder = node("option", "Choose next status…");
+          placeholder.value = "";
+          placeholder.selected = true;
+          select.append(placeholder);
+          nextStatuses.forEach((status) => {
+            const option = node("option", status.replaceAll("_", " "));
+            option.value = status;
+            select.append(option);
+          });
+          const update = node("button", "Update status", "primary");
+          update.type = "button";
+          update.disabled = true;
+          select.addEventListener("change", () => { update.disabled = !select.value; });
+          update.addEventListener("click", async () => {
+            if (!select.value) return;
+            update.disabled = true;
+            select.disabled = true;
+            try {
+              await api(`${base}/orders/${encodeURIComponent(order.id)}/status`, {
+                method: "PATCH", body: JSON.stringify({ status: select.value }),
+              });
+              message("Order status updated.", "success");
+              await renderView();
+            } catch (error) {
+              message(error.message, "error");
+              select.disabled = false;
+              update.disabled = false;
+            }
+          });
+          controls.append(select, update);
+          card.append(controls);
+        } else if (!canManageOrders) {
+          card.append(node("small", "Only owners, admins and managers can change order status."));
+        } else {
+          card.append(node("small", "This order is closed and cannot be changed."));
+        }
+        ordersPanel.append(card);
+      });
+      root.append(form, ordersPanel);
     } else if (state.view === "inventory") {
       const [records, products] = await Promise.all([api(base + "/inventory"), api(base + "/products")]);
       const form = node("form", undefined, "panel"); form.dataset.create = "inventory";

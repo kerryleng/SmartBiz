@@ -14,6 +14,14 @@ const roles = {
   write: ["OWNER", "ADMIN", "MANAGER"],
   admin: ["OWNER", "ADMIN"],
 };
+const orderStatusTransitions = Object.freeze({
+  PENDING: ["CONFIRMED", "CANCELED"],
+  CONFIRMED: ["PREPARING", "CANCELED"],
+  PREPARING: ["READY", "CANCELED"],
+  READY: ["COMPLETED", "CANCELED"],
+  COMPLETED: [],
+  CANCELED: [],
+});
 const entitlementsSchema = z.object({
   tier: z.string().trim().min(1).max(40),
   featureFlags: z.array(z.string().trim().min(1).max(80)).max(200),
@@ -318,7 +326,17 @@ export function createApiServer({ prisma, botToken, getTelegramStatus = () => "s
   app.get("/api/v1/businesses/:businessId/orders", tenantRoute(roles.read, async ({ context }) => {
     return prisma.order.findMany({
       where: { businessId: context.businessId },
-      include: { items: true },
+      include: {
+        items: true,
+        statusHistory: {
+          take: 10,
+          orderBy: { createdAt: "desc" },
+          select: {
+            previousStatus: true, newStatus: true, createdAt: true,
+            changedBy: { select: { firstName: true, lastName: true, username: true } },
+          },
+        },
+      },
       orderBy: { createdAt: "desc" },
       take: 100,
     });
@@ -359,6 +377,13 @@ export function createApiServer({ prisma, botToken, getTelegramStatus = () => "s
             : undefined,
           customerNote: body.customerNote,
           orderNumber, subtotal: subtotal.toFixed(2), discount: "0.00", total: subtotal.toFixed(2),
+          statusHistory: {
+            create: {
+              previousStatus: null,
+              newStatus: "PENDING",
+              changedByUserId: context.userId,
+            },
+          },
           items: {
             create: items.map(({ productId, productName, quantity, unitPrice, lineTotal }) => ({
               productName, quantity, unitPrice, lineTotal,
@@ -369,11 +394,78 @@ export function createApiServer({ prisma, botToken, getTelegramStatus = () => "s
               },
             })),
           },
-        }, include: { items: true },
+        }, include: {
+          items: true,
+          statusHistory: {
+            orderBy: { createdAt: "desc" },
+            select: { previousStatus: true, newStatus: true, createdAt: true },
+          },
+        },
       });
     });
     return reply.code(201).send(created);
   }));
+
+  // Only OWNER, ADMIN and MANAGER can advance or cancel an order.
+  // Tenant scoping and the transition matrix are enforced on the server.
+  app.patch("/api/v1/businesses/:businessId/orders/:orderId/status",
+    tenantRoute(roles.write, async ({ request, context, reply }) => {
+      const orderId = parse(idSchema, request.params.orderId);
+      const body = parse(z.object({
+        status: z.enum(["PENDING", "CONFIRMED", "PREPARING", "READY", "COMPLETED", "CANCELED"]),
+      }).strict(), request.body);
+      if (!orderId || !body) return sendError(reply, 400, "invalid_request");
+
+      const current = await prisma.order.findFirst({
+        where: { id: orderId, businessId: context.businessId },
+        select: { id: true, status: true },
+      });
+      if (!current) return sendError(reply, 404, "order_not_found");
+      const allowedNextStatuses = orderStatusTransitions[current.status] ?? [];
+      if (body.status === current.status) {
+        return sendError(reply, 409, "status_unchanged", { currentStatus: current.status, allowedNextStatuses });
+      }
+      if (!allowedNextStatuses.includes(body.status)) {
+        return sendError(reply, 409, "invalid_status_transition", {
+          currentStatus: current.status, requestedStatus: body.status, allowedNextStatuses,
+        });
+      }
+
+      const updated = await prisma.$transaction(async (tx) => {
+        const changed = await tx.order.updateMany({
+          where: { id: orderId, businessId: context.businessId, status: current.status },
+          data: { status: body.status },
+        });
+        if (changed.count !== 1) {
+          throw Object.assign(new Error("Order changed concurrently."), { code: "P2034" });
+        }
+        await tx.orderStatusHistory.create({
+          data: {
+            businessId: context.businessId,
+            orderId,
+            previousStatus: current.status,
+            newStatus: body.status,
+            changedByUserId: context.userId,
+          },
+        });
+        return tx.order.findFirst({
+          where: { id: orderId, businessId: context.businessId },
+          include: {
+            items: true,
+            statusHistory: {
+              take: 10,
+              orderBy: { createdAt: "desc" },
+              select: {
+                previousStatus: true, newStatus: true, createdAt: true,
+                changedBy: { select: { firstName: true, lastName: true, username: true } },
+              },
+            },
+          },
+        });
+      }, { isolationLevel: "Serializable" });
+      return reply.code(200).send(updated);
+    })
+  );
 
   app.get("/api/v1/businesses/:businessId/bookings", tenantRoute(roles.admin, async ({ context, request, reply }) => {
     const clinic = await prisma.business.findFirst({ where: { id: context.businessId, type: "CLINIC" }, select: { id: true } });
