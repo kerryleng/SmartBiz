@@ -34,6 +34,9 @@ test("serves Mini App client which sends Telegram initData in authorization head
   assert.ok(response.headers["content-type"].includes("javascript"));
   assert.ok(response.body.includes("Authorization: `tma ${state.initData}`"));
   assert.ok(response.body.includes("/api/v1/onboarding"));
+  assert.ok(response.body.includes("Add a product"));
+  assert.ok(response.body.includes("Add a customer"));
+  assert.ok(response.body.includes("data-create"));
   assert.ok(!response.body.includes("telegramId:"));
   await app.close();
 });
