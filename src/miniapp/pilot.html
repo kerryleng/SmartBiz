@@ -8,6 +8,7 @@
 *{box-sizing:border-box}body{margin:0}main{width:min(100% - 32px,940px);margin:0 auto;padding:42px 0 64px}
 .hero{background:#122a3a;color:#fff;padding:36px;border-radius:22px}
 .eyebrow{font-size:12px;font-weight:800;letter-spacing:.14em;color:#9fdbd1;text-transform:uppercase}
+.hero-top{display:flex;justify-content:space-between;align-items:center;gap:12px}.language-toggle{width:auto;margin:0;padding:9px 13px;background:#fff;color:#14212b;border-radius:999px;font-size:13px}
 h1{font-size:clamp(32px,5vw,48px);line-height:1.08;margin:12px 0}
 .hero p{max-width:670px;color:#d1e0e9;line-height:1.6}
 .tag{display:inline-block;border:1px solid #6c8a9a;border-radius:999px;padding:7px 11px;font-size:12px;margin:12px 5px 0 0}
@@ -31,7 +32,7 @@ footer{font-size:12px;color:#71808a;margin-top:20px;line-height:1.6}
 </head>
 <body><main>
 <section class="hero">
-<div class="eyebrow">Cambodia merchant pilot</div>
+<div class="hero-top"><div class="eyebrow">Cambodia merchant pilot</div><button id="language-toggle" class="language-toggle" type="button" aria-label="Switch language">ភាសាខ្មែរ</button></div>
 <h1>Run your business with more control.</h1>
 <p>SmartBiz brings daily operations, customer relationships, marketing, loyalty and business insights into one simple platform. We are inviting a small group of Cambodian businesses to test the product and shape what comes next.</p>
 <span class="tag">Built for Cambodian businesses</span><span class="tag">Telegram-first workflow</span><span class="tag">Free plan available</span>
@@ -66,14 +67,14 @@ footer{font-size:12px;color:#71808a;margin-top:20px;line-height:1.6}
 <div class="plan"><strong>Pro</strong><div class="price">$9</div><small>Monthly · CRM, marketing, loyalty and analytics.</small></div>
 <div class="plan"><strong>Pro+</strong><div class="price">$29</div><small>Monthly · Pro plus advanced analytics and automated retention.</small></div>
 </div>
-<p class="muted">Annual options: Pro $90/year and Pro+ $290/year. The first 100 eligible paying merchants can request Pro monthly at $5/month under the early-adopter terms.</p>
+<p class="muted" id="annual-early">Annual options: Pro $90/year and Pro+ $290/year. The first 100 eligible paying merchants can request Pro monthly at $5/month under the early-adopter terms.</p>
 </section>
 <section class="panel" style="margin-top:18px">
-<h2>What happens next?</h2>
-<p class="muted">1. We review your request.<br>2. We contact you to understand your business.<br>3. We help you set up a pilot workspace.<br>4. We review usage and feedback with you.</p>
+<h2 id="next-title">What happens next?</h2>
+<p class="muted" id="pilot-steps">1. We review your request.<br>2. We contact you to understand your business.<br>3. We help you set up a pilot workspace.<br>4. We review usage and feedback with you.</p>
 <p class="muted">Submitting a request does not create a paid subscription or commit you to a purchase.</p>
 </section>
 </aside>
 </div>
-<footer>SmartBiz · Cambodia. We use the information you submit only to respond to this pilot request and manage the pilot relationship. You can ask us to correct or remove your request.</footer>
+<footer id="pilot-privacy">SmartBiz · Cambodia. We use the information you submit only to respond to this pilot request and manage the pilot relationship. You can ask us to correct or remove your request.</footer>
 </main></body></html>

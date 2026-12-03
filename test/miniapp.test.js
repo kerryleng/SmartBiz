@@ -21,11 +21,15 @@ test("serves public merchant pilot intake and private pilot desk without cache",
   assert.equal(publicPage.statusCode, 200);
   assert.equal(publicPage.headers["cache-control"], "no-store");
   assert.ok(publicPage.body.includes("Request a SmartBiz pilot"));
+  assert.ok(publicPage.body.includes('id="language-toggle"'));
+  assert.ok(publicPage.body.includes("ភាសាខ្មែរ"));
   assert.ok(publicPage.body.includes("contactConsent"));
   assert.ok(publicPage.body.includes("$9"));
   const publicScript = await app.inject({ method: "GET", url: "/pilot.js" });
   assert.equal(publicScript.statusCode, 200);
   assert.ok(publicScript.body.includes("/api/v1/public/pilot-leads"));
+  assert.ok(publicScript.body.includes('language==="km"?"km":"en"'));
+  assert.ok(publicScript.body.includes("ប្តូរភាសា"));
   const adminPage = await app.inject({ method: "GET", url: "/pilot-admin" });
   assert.equal(adminPage.statusCode, 200);
   assert.ok(adminPage.body.includes("Merchant Pilot Desk"));
