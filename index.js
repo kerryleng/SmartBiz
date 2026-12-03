@@ -30,6 +30,8 @@ const prisma = new PrismaClient({ adapter });
 const bot = TELEGRAM_BOT_ENABLED ? new Telegraf(BOT_TOKEN) : null;
 let botStarted = false;
 let telegramBotUsername = null;
+let telegramRetryTimer = null;
+let telegramRetryDelayMs = 5_000;
 let shuttingDown = false;
 
 if (bot) {
@@ -89,6 +91,33 @@ const retentionRunner = createCustomerRetentionRunner({
 });
 let retentionTimer = null;
 
+function launchTelegramPolling() {
+  if (!bot || shuttingDown) return;
+  const polling = bot.launch(() => {
+    botStarted = true;
+    telegramRetryDelayMs = 5_000;
+    console.log("[SMARTBIZ] Telegram bot started successfully.");
+    startRetentionScheduler();
+    void configureTelegramMenuButton(bot, { webAppUrl: WEB_APP_URL, logger: console })
+      .catch((error) => {
+        console.error("[SMARTBIZ] Telegram menu button setup failed:", error);
+      });
+  });
+  polling.catch((error) => {
+    botStarted = false;
+    console.error("[SMARTBIZ] Telegram polling stopped with an error:", error);
+    if (shuttingDown || telegramRetryTimer) return;
+    const delay = telegramRetryDelayMs;
+    telegramRetryDelayMs = Math.min(telegramRetryDelayMs * 2, 60_000);
+    console.warn("[SMARTBIZ] Telegram polling will retry in " + Math.round(delay / 1000) + " seconds.");
+    telegramRetryTimer = setTimeout(() => {
+      telegramRetryTimer = null;
+      launchTelegramPolling();
+    }, delay);
+    telegramRetryTimer.unref?.();
+  });
+}
+
 function startRetentionScheduler() {
   if (retentionTimer || !bot) return;
   const tick = () => {
@@ -130,20 +159,8 @@ async function start() {
       }
       console.log("[SMARTBIZ] Starting Telegram bot polling...");
       // Telegraf's launch promise remains pending during long polling. Use the
-      // onLaunch callback for readiness, and do not await the polling promise.
-      const polling = bot.launch(() => {
-        botStarted = true;
-        console.log("[SMARTBIZ] Telegram bot started successfully.");
-        startRetentionScheduler();
-        void configureTelegramMenuButton(bot, { webAppUrl: WEB_APP_URL, logger: console })
-          .catch((error) => {
-            console.error("[SMARTBIZ] Telegram menu button setup failed:", error);
-          });
-      });
-      polling.catch((error) => {
-        botStarted = false;
-        console.error("[SMARTBIZ] Telegram polling stopped with an error:", error);
-      });
+      // onLaunch callback for readiness and retry transient Telegram API failures.
+      launchTelegramPolling();
     } else {
       console.log("[SMARTBIZ] Telegram bot disabled; staging API-only mode is active.");
     }
@@ -164,6 +181,8 @@ async function shutdown(signal) {
   botStarted = false;
   if (retentionTimer) clearInterval(retentionTimer);
   retentionTimer = null;
+  if (telegramRetryTimer) clearTimeout(telegramRetryTimer);
+  telegramRetryTimer = null;
   bot?.stop(signal);
   await Promise.allSettled([app.close(), prisma.$disconnect()]);
   process.exit(0);
