@@ -389,7 +389,7 @@ test("verified phone registration creates one store-scoped membership and a priv
   assert.ok(card.body.includes("Sokha Leng"));
   assert.ok(card.body.includes("SB-ABCDEF123456"));
   assert.ok(card.body.includes("0</strong>"));
-  assert.ok(card.body.includes("SMARTBIZ|MEMBER|SB-ABCDEF123456"));
+  assert.ok(card.body.includes("data=SMARTBIZ%7CMEMBER%7CSB-ABCDEF123456"));
   assert.ok(!card.body.includes(phone));
   await app.close();
 });
