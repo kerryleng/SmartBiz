@@ -718,10 +718,6 @@ export function createApiServer({
     if (typeof input.website === "string" && input.website.trim()) {
       return reply.code(202).send({ accepted: true });
     }
-    const now = Date.now();
-    const key = request.ip || "unknown";
-    const attempts = (pilotSubmissionAttempts.get(key) || []).filter((timestamp) => now - timestamp < 60 * 60 * 1000);
-    if (attempts.length >= 5) return sendError(reply, 429, "too_many_requests");
     const body = parse(z.object({
       leadName: z.string().trim().min(2).max(120),
       businessName: nameSchema,
@@ -737,6 +733,17 @@ export function createApiServer({
       website: z.string().max(200).optional(),
     }).strict(), input);
     if (!body) return sendError(reply, 400, "invalid_pilot_submission");
+    // Rate-limit by a one-way hash of the submitted phone number; proxy IPs can be shared by many merchants.
+    const now = Date.now();
+    const key = createHash("sha256").update(body.phone.replace(/\D/g, "")).digest("hex");
+    const attempts = (pilotSubmissionAttempts.get(key) || []).filter((timestamp) => now - timestamp < 60 * 60 * 1000);
+    if (attempts.length >= 5) return sendError(reply, 429, "too_many_requests");
+    if (pilotSubmissionAttempts.size > 10000) {
+      for (const [staleKey, timestamps] of pilotSubmissionAttempts) {
+        if (!timestamps.some((timestamp) => now - timestamp < 60 * 60 * 1000)) pilotSubmissionAttempts.delete(staleKey);
+        if (pilotSubmissionAttempts.size <= 8000) break;
+      }
+    }
     pilotSubmissionAttempts.set(key, [...attempts, now]);
     const lead = await prisma.$transaction(async (tx) => {
       const created = await tx.merchantPilotLead.create({

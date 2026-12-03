@@ -57,6 +57,8 @@
       ["UNSURE","FREE","PRO","PRO_PLUS"].forEach(p=>{const o=element("option",p);o.value=p;o.selected=p===lead.preferredPlan;plan.append(o);});
       const noteLabel=element("label","Internal notes");noteLabel.htmlFor="notes-"+lead.id;
       const notes=element("textarea");notes.id="notes-"+lead.id;notes.maxLength=1500;notes.placeholder="Last contact, objections, next action…";notes.value=lead.adminNotes||"";
+      const lostLabel=element("label","Lost reason (required for Lost)");lostLabel.htmlFor="lost-"+lead.id;
+      const lost=element("input");lost.id="lost-"+lead.id;lost.maxLength=500;lost.value=lead.lostReason||"";lost.placeholder="e.g. Price, timing, product fit";
       const businessLabel=element("label","SmartBiz business ID (required to mark converted)");businessLabel.htmlFor="business-"+lead.id;
       const business=element("input");business.id="business-"+lead.id;business.value=lead.merchantBusinessId||"";business.placeholder="Created after merchant onboarding";
       const save=element("button","Save lead");
@@ -64,6 +66,7 @@
         save.disabled=true;
         try{
           const payload={status:select.value,preferredPlan:plan.value,adminNotes:notes.value.trim()||null};
+          if(select.value==="LOST"||lost.value.trim())payload.lostReason=lost.value.trim()||null;
           if(select.value==="CONVERTED"||business.value.trim())payload.merchantBusinessId=business.value.trim()||null;
           await api("/api/v1/platform/pilot/leads/"+encodeURIComponent(lead.id),{method:"PATCH",body:JSON.stringify(payload)});
           $("status").textContent="Lead updated.";
@@ -71,8 +74,11 @@
         }catch(error){$("status").textContent=error.message;}
         finally{save.disabled=false;}
       });
-      controls.append(statusLabel,select,planLabel,plan,noteLabel,notes,businessLabel,business,save);
+      controls.append(statusLabel,select,planLabel,plan,noteLabel,notes,lostLabel,lost,businessLabel,business,save);
       card.append(controls);
+      (lead.activities||[]).forEach((activity)=>{
+        card.append(element("p",activity.newStatus+" · "+new Date(activity.createdAt).toLocaleString()+(activity.note?" · "+activity.note:""),"muted"));
+      });
       root.append(card);
     });
   }
