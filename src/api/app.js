@@ -179,6 +179,11 @@ export function createApiServer({
         if (error?.code === "PAYMENT_EXCEEDS_BALANCE") return sendError(reply, 409, "payment_exceeds_balance");
         if (error?.code === "PAYMENT_ORDER_CANCELED") return sendError(reply, 409, "payment_order_canceled");
         if (error?.code === "LOYALTY_INSUFFICIENT") return sendError(reply, 409, "insufficient_loyalty_points");
+        if (error?.code === "OFFER_NOT_ELIGIBLE") return sendError(reply, 409, "offer_not_eligible");
+        if (error?.code === "OFFER_ALREADY_USED") return sendError(reply, 409, "offer_already_reserved_or_redeemed");
+        if (error?.code === "OFFER_REDEMPTION_LIMIT") return sendError(reply, 409, "offer_redemption_limit_reached");
+        if (error?.code === "OFFER_CURRENCY_MISMATCH") return sendError(reply, 409, "offer_currency_mismatch");
+        if (error?.code === "OFFER_INVALID_VALUE") return sendError(reply, 409, "offer_invalid_discount");
         return sendError(reply, 500, "internal_error");
       }
     };
@@ -1115,8 +1120,27 @@ export function createApiServer({
         message: z.string().trim().min(1).max(2000),
         audienceSegment: z.enum(["ALL", "NEW", "REPEAT", "AT_RISK", "NO_PURCHASE"]).default("ALL"),
         promotionText: z.string().trim().max(240).optional(),
-      }).strict(), request.body);
+        offerType: z.enum(["PERCENT", "FIXED"]).optional(),
+        discountValue: z.coerce.number().finite().positive().max(100000000).optional(),
+        maxDiscount: z.coerce.number().finite().positive().max(100000000).optional(),
+        maxRedemptions: z.coerce.number().int().min(1).max(1000000).optional(),
+        offerValidUntil: z.string().regex(/^\\d{4}-\\d{2}-\\d{2}$/).optional(),
+      }).strict().refine((value) => {
+        const hasOfferConfig = value.discountValue !== undefined
+          || value.maxDiscount !== undefined || value.maxRedemptions !== undefined
+          || value.offerValidUntil !== undefined;
+        if (!value.offerType) return !hasOfferConfig;
+        if (value.discountValue === undefined) return false;
+        if (value.offerType === "PERCENT" && value.discountValue > 100) return false;
+        if (value.offerType === "FIXED" && value.maxDiscount !== undefined) return false;
+        if (value.offerValidUntil && !Number.isFinite(new Date(`${value.offerValidUntil}T23:59:59.999Z`).getTime())) return false;
+        return true;
+      }), request.body);
       if (!body) return sendError(reply, 400, "invalid_request");
+      if (body.offerValidUntil) {
+        const expiry = new Date(`${body.offerValidUntil}T23:59:59.999Z`);
+        if (expiry.getTime() <= Date.now()) return sendError(reply, 400, "offer_expiry_must_be_future");
+      }
       const actor = await prisma.user.findUnique({
         where: { telegramId: BigInt(identity.telegramId) }, select: { id: true },
       });
@@ -1125,6 +1149,9 @@ export function createApiServer({
         data: {
           ...body,
           promotionText: body.promotionText || null,
+          discountValue: body.discountValue === undefined ? null : body.discountValue.toFixed(2),
+          maxDiscount: body.maxDiscount === undefined ? null : body.maxDiscount.toFixed(2),
+          offerValidUntil: body.offerValidUntil ? new Date(`${body.offerValidUntil}T23:59:59.999Z`) : null,
           businessId: context.businessId,
           createdByUserId: actor.id,
         },
@@ -1155,6 +1182,76 @@ export function createApiServer({
       return prisma.marketingCampaign.update({
         where: { businessId_id: { businessId: context.businessId, id: campaignId } },
         data: body,
+      });
+    })
+  );
+
+  app.get("/api/v1/businesses/:businessId/marketing/offers/eligible",
+    tenantRoute(roles.read, async ({ request, context, reply }) => {
+      const query = parse(z.object({ customerId: idSchema }).strict(), request.query);
+      if (!query) return sendError(reply, 400, "invalid_query");
+      const customer = await prisma.customer.findFirst({
+        where: { id: query.customerId, businessId: context.businessId },
+        select: { id: true },
+      });
+      if (!customer) return sendError(reply, 404, "customer_not_found");
+      const now = new Date();
+      const [touches, activeRedemptions, campaignTotals] = await Promise.all([
+        prisma.campaignAttribution.findMany({
+          where: {
+            businessId: context.businessId,
+            customerId: customer.id,
+            sentAt: { not: null },
+            clickedAt: { not: null },
+            attributionExpiresAt: { gte: now },
+            campaign: { is: { offerType: { not: null } } },
+          },
+          include: {
+            campaign: {
+              select: {
+                id: true, name: true, promotionText: true, offerType: true,
+                discountValue: true, maxDiscount: true, maxRedemptions: true, offerValidUntil: true,
+              },
+            },
+          },
+          orderBy: { clickedAt: "desc" },
+        }),
+        prisma.campaignOfferRedemption.findMany({
+          where: {
+            businessId: context.businessId, customerId: customer.id,
+            status: { in: ["RESERVED", "REDEEMED"] },
+          },
+          select: { campaignId: true, status: true },
+        }),
+        prisma.campaignOfferRedemption.groupBy({
+          by: ["campaignId"],
+          where: { businessId: context.businessId, status: { in: ["RESERVED", "REDEEMED"] } },
+          _count: { _all: true },
+        }),
+      ]);
+      const alreadyUsed = new Set(activeRedemptions.map((row) => row.campaignId));
+      const redemptionCounts = new Map(campaignTotals.map((row) => [row.campaignId, row._count?._all ?? 0]));
+      return touches.flatMap((touch) => {
+        const campaign = touch.campaign;
+        if (!campaign?.offerType || !campaign.discountValue) return [];
+        if (alreadyUsed.has(campaign.id)) return [];
+        if (campaign.offerValidUntil && campaign.offerValidUntil < now) return [];
+        const redemptionCount = redemptionCounts.get(campaign.id) || 0;
+        if (campaign.maxRedemptions !== null && redemptionCount >= campaign.maxRedemptions) return [];
+        return [{
+          campaignId: campaign.id,
+          campaignName: campaign.name,
+          promotionText: campaign.promotionText,
+          offerType: campaign.offerType,
+          discountValue: Number(campaign.discountValue),
+          maxDiscount: campaign.maxDiscount === null ? null : Number(campaign.maxDiscount),
+          currency: context.subscription.business?.currency ?? null,
+          maxRedemptions: campaign.maxRedemptions,
+          redemptionsRemaining: campaign.maxRedemptions === null ? null : campaign.maxRedemptions - redemptionCount,
+          offerValidUntil: campaign.offerValidUntil,
+          clickedAt: touch.clickedAt,
+          attributionExpiresAt: touch.attributionExpiresAt,
+        }];
       });
     })
   );
