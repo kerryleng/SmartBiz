@@ -24,7 +24,7 @@ function sendError(reply, status, error, details) {
 }
 
 export function createApiServer({ prisma, botToken, getTelegramStatus = () => "starting" }) {
-  const app = Fastify({ logger: false, bodyLimit: 1024 * 1024 });
+  const app = Fastify({ logger: { level: "error" }, bodyLimit: 1024 * 1024 });
 
   async function identityFromRequest(request) {
     const authorization = request.headers.authorization || "";
