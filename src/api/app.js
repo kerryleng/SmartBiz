@@ -791,6 +791,10 @@ export function createApiServer({
     return headers.code(200).type("text/html; charset=utf-8").send(html);
   });
 
+  // Friendly web entry point: the Telegram Mini App lives at /app.
+  // Ignore tracking query parameters and send visitors to the actual workspace.
+  app.get("/", async (_request, reply) => reply.redirect("/app", 302));
+
   // Telegram Mini App static shell. Telegram initData is sent only in the
   // Authorization header; the client never supplies a trusted user identity.
   app.get("/app", async (_request, reply) => {
