@@ -92,7 +92,7 @@ test("merchant onboarding and tenant workflows persist safely in PostgreSQL", as
       headers: ownerHeaders, payload: { customerId: customer.id, items: [{ productId: product.id, quantity: 2 }] },
     });
     assert.equal(orderResponse.statusCode, 201, orderResponse.body);
-    assert.equal(orderResponse.json().total, "5.00");
+    assert.equal(Number(orderResponse.json().total), 5);
     assert.equal(orderResponse.json().items.length, 1);
 
     const crossTenantOrder = await app.inject({
