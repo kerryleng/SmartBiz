@@ -164,7 +164,6 @@ model Business {
   products    Product[]
   customers   Customer[]
   orders      Order[]
-  campaignAttributions CampaignAttribution[]
   payments    Payment[]
   inventoryItems InventoryItem[]
   inventoryMovements InventoryMovement[]
@@ -175,7 +174,6 @@ model Business {
   telegramCustomerLinks CustomerTelegramLink[]
   campaignDeliveries MarketingCampaignDelivery[]
   campaignDeliveryRecipients CampaignDeliveryRecipient[]
-  campaignAttributions CampaignAttribution[]
 
   @@index([type, isActive])
   @@index([createdByUserId])
@@ -298,6 +296,7 @@ model Customer {
   loyaltyAccount LoyaltyAccount?
   telegramLinks CustomerTelegramLink[]
   campaignDeliveryRecipients CampaignDeliveryRecipient[]
+  campaignAttributions CampaignAttribution[]
 
   @@unique([businessId, id])
   @@unique([businessId, telegramId])
