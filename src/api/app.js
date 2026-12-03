@@ -1604,7 +1604,7 @@ export function createApiServer({
   }));
 
   app.patch("/api/v1/businesses/:businessId/categories/:categoryId", tenantRoute(roles.write, async ({ request, context, reply }) => {
-    const params = parse(z.object({ categoryId: idSchema }).strict(), request.params);
+    const params = parse(z.object({ businessId: idSchema, categoryId: idSchema }).strict(), request.params);
     const body = parse(z.object({
       name: nameSchema.optional(),
       sortOrder: z.number().int().min(0).max(100000).optional(),
@@ -1633,7 +1633,7 @@ export function createApiServer({
   }));
 
   app.delete("/api/v1/businesses/:businessId/categories/:categoryId", tenantRoute(roles.write, async ({ request, context, reply }) => {
-    const params = parse(z.object({ categoryId: idSchema }).strict(), request.params);
+    const params = parse(z.object({ businessId: idSchema, categoryId: idSchema }).strict(), request.params);
     if (!params) return sendError(reply, 400, "invalid_request");
     const category = await prisma.category.findFirst({
       where: { id: params.categoryId, businessId: context.businessId, isActive: true },
@@ -1690,7 +1690,7 @@ export function createApiServer({
   }));
 
   app.patch("/api/v1/businesses/:businessId/products/:productId", tenantRoute(roles.write, async ({ request, context, reply }) => {
-    const params = parse(z.object({ productId: idSchema }).strict(), request.params);
+    const params = parse(z.object({ businessId: idSchema, productId: idSchema }).strict(), request.params);
     const body = parse(z.object({
       name: nameSchema.optional(),
       description: z.string().max(2000).nullable().optional(),
