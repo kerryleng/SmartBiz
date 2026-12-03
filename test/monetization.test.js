@@ -30,7 +30,14 @@ function fixture() {
   let activated = null;
   const tx = {
     subscriptionInvoice: {
-      updateMany: async () => ({ count: 0 }),
+      updateMany: async ({ where, data }) => {
+        if (!where.id) return { count: 0 };
+        const row = invoices.find((x) => x.id === where.id && x.status === where.status
+          && x.paymentReference === where.paymentReference);
+        if (!row) return { count: 0 };
+        Object.assign(row, data);
+        return { count: 1 };
+      },
       findFirst: async () => null,
       count: async () => invoices.filter((x) => x.earlyAdopter && x.status === "PENDING").length,
       create: async ({ data }) => {

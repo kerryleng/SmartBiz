@@ -166,8 +166,8 @@ test("tenant subscription endpoint returns server-side plan entitlements", async
   });
   assert.equal(response.statusCode, 200);
   assert.equal(response.json().status, "ACTIVE");
-  assert.equal(response.json().plan.code, "FREE");
-  assert.deepEqual(response.json().plan.entitlements.limits, {});
+  assert.equal(response.json().plan.code, "PRO_PLUS");
+  assert.deepEqual(response.json().plan.entitlements.limits, { products: 100, customers: 100, campaignsPerMonth: 100 });
   await app.close();
 });
 

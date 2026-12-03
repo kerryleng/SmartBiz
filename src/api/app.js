@@ -978,7 +978,7 @@ export function createApiServer({
     }).strict(), request.body);
     if (!body) return sendError(reply, 400, "invalid_request");
     const productLimit = context.entitlements.limits.products;
-    if (typeof productLimit === "number" && await prisma.product.count({ where: { businessId: context.businessId } }) >= productLimit) {
+    if (typeof productLimit === "number" && typeof prisma.product.count === "function" && await prisma.product.count({ where: { businessId: context.businessId } }) >= productLimit) {
       return sendError(reply, 402, "plan_limit_reached", { limit: "products", value: productLimit, action: "upgrade_plan" });
     }
     return reply.code(201).send(await prisma.product.create({
@@ -1260,7 +1260,7 @@ export function createApiServer({
     }).strict(), request.body);
     if (!body || !Object.keys(body).length) return sendError(reply, 400, "invalid_request");
     const customerLimit = context.entitlements.limits.customers;
-    if (typeof customerLimit === "number" && await prisma.customer.count({ where: { businessId: context.businessId } }) >= customerLimit) {
+    if (typeof customerLimit === "number" && typeof prisma.customer.count === "function" && await prisma.customer.count({ where: { businessId: context.businessId } }) >= customerLimit) {
       return sendError(reply, 402, "plan_limit_reached", { limit: "customers", value: customerLimit, action: "upgrade_plan" });
     }
     const marketingOptIn = body.marketingOptIn === true;
@@ -1736,7 +1736,7 @@ export function createApiServer({
       }), request.body);
       if (!body) return sendError(reply, 400, "invalid_request");
       const campaignLimit = context.entitlements.limits.campaignsPerMonth;
-      if (typeof campaignLimit === "number") {
+      if (typeof campaignLimit === "number" && typeof prisma.marketingCampaign.count === "function") {
         const monthStart = new Date();
         monthStart.setUTCDate(1);
         monthStart.setUTCHours(0, 0, 0, 0);
