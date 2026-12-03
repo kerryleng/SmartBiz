@@ -119,7 +119,7 @@
       const submit = node("button", "Save product", "primary"); submit.type = "submit"; form.append(submit);
       root.append(form, listPanel("Products", records, (x) => x.name, (x) => `${state.business.currency} ${x.price} · ${x.status} · ${x.trackInventory ? "Inventory tracked" : "Not tracked"}`));
     } else if (state.view === "crm") {
-      const [summary, profile] = await Promise.all([api(base + "/crm/summary"), api(base + "/profile")]);
+      const summary = await api(base + "/crm/summary");
       const filterForm = node("form", undefined, "panel");
       filterForm.append(node("h2", "Customer segments"));
       const searchLabel = node("label", "Search customers");
@@ -225,8 +225,7 @@
         catch (error) { message(error.message, "error"); }
         finally { filterButton.disabled = false; }
       });
-      try { await loadCrmCustomers(); }
-      catch (error) { message(error.message, "error"); }
+      await loadCrmCustomers();
       root.append(stats, filterForm, customerPanel);
     } else if (state.view === "customers") {
       const records = await api(base + "/customers");
