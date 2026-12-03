@@ -228,6 +228,15 @@ export function createApiServer({
     /^[a-z0-9-]{1,64}$/i.test(imageStorageConfig.cloudName || "")
     && Boolean(imageStorageConfig.apiKey && imageStorageConfig.apiSecret);
   const app = Fastify({ logger: { level: "error" }, bodyLimit: IMAGE_UPLOAD_MAX_BYTES });
+  async function createSmartEventOutbox(tx, { businessId, eventKey, eventType, title, body, metadata = null }) {
+    if (!tx?.notificationOutbox?.upsert) return;
+    await tx.notificationOutbox.upsert({
+      where: { businessId_eventKey: { businessId, eventKey } },
+      create: { businessId, eventKey, eventType, payload: { title, body, ...(metadata ? { metadata } : {}) } },
+      update: {},
+    });
+  }
+
   for (const contentType of IMAGE_CONTENT_TYPES) {
     app.addContentTypeParser(contentType, { parseAs: "buffer", bodyLimit: IMAGE_UPLOAD_MAX_BYTES },
       (_request, body, done) => done(null, body));
@@ -2311,12 +2320,18 @@ export function createApiServer({
       return sendError(reply, 402, "plan_limit_reached", { limit: "customers", value: customerLimit, action: "upgrade_plan" });
     }
     const marketingOptIn = body.marketingOptIn === true;
-    return reply.code(201).send(await prisma.customer.create({
-      data: {
-        ...body, businessId: context.businessId, marketingOptIn,
-        marketingConsentUpdatedAt: marketingOptIn ? new Date() : null,
-      },
-    }));
+    const customerData = {
+      ...body, businessId: context.businessId, marketingOptIn,
+      marketingConsentUpdatedAt: marketingOptIn ? new Date() : null,
+    };
+    const customer = typeof prisma.$transaction === "function"
+      ? await prisma.$transaction(async (tx) => {
+          const created = await tx.customer.create({ data: customerData });
+          await createSmartEventOutbox(tx, { businessId: context.businessId, eventKey: "customer:" + created.id + ":created", eventType: "CUSTOMER_CREATED", title: "New customer added", body: created.displayName || created.firstName || "A new customer record was created", metadata: { customerId: created.id } });
+          return created;
+        })
+      : await prisma.customer.create({ data: customerData });
+    return reply.code(201).send(customer);
   }));
 
   app.patch("/api/v1/businesses/:businessId/customers/:customerId/marketing-consent",
@@ -2534,6 +2549,7 @@ export function createApiServer({
           },
         },
       });
+      await createSmartEventOutbox(tx, { businessId: context.businessId, eventKey: "order:" + createdOrder.id + ":created", eventType: "ORDER_CREATED", title: "New order received", body: (createdOrder.orderNumber || createdOrder.id) + " · " + createdOrder.currency + " " + Number(createdOrder.total).toFixed(2), metadata: { orderId: createdOrder.id } });
       if (campaignAttributionId && offerCampaign) {
         const redemptionData = {
           businessId: context.businessId,
@@ -2652,6 +2668,14 @@ export function createApiServer({
           for (const item of orderItems) {
             if (!item.productId || !item.product?.trackInventory) continue;
             const quantity = Number(item.quantity);
+            const beforeStock = typeof tx.inventoryItem.findUnique === "function"
+              ? await tx.inventoryItem.findUnique({
+                  where: { businessId_productId: { businessId: context.businessId, productId: item.productId } },
+                  select: { quantity: true, lowStockAt: true },
+                })
+              : null;
+            const wasLowStock = Boolean(beforeStock && beforeStock.lowStockAt !== null
+              && Number(beforeStock.quantity) <= Number(beforeStock.lowStockAt));
             const stockChange = await tx.inventoryItem.updateMany({
               where: {
                 businessId: context.businessId,
@@ -2675,6 +2699,22 @@ export function createApiServer({
                 reason: `Order ${orderId} completed`,
                 referenceId: orderId,
               },
+            });
+            const stockAfter = typeof tx.inventoryItem.findUnique === "function"
+              ? await tx.inventoryItem.findUnique({
+                  where: { businessId_productId: { businessId: context.businessId, productId: item.productId } },
+                  select: { quantity: true, lowStockAt: true, updatedAt: true },
+                })
+              : null;
+            const becameLowStock = stockAfter?.lowStockAt !== null && stockAfter?.lowStockAt !== undefined
+              && Number(stockAfter.quantity) <= Number(stockAfter.lowStockAt) && !wasLowStock;
+            if (becameLowStock) await createSmartEventOutbox(tx, {
+              businessId: context.businessId,
+              eventKey: "inventory:" + item.productId + ":low:" + stockAfter.updatedAt.toISOString(),
+              eventType: "INVENTORY_LOW",
+              title: "Low stock alert",
+              body: item.productName + " has " + Number(stockAfter.quantity).toFixed(3) + " remaining after order completion.",
+              metadata: { productId: item.productId, orderId },
             });
           }
         }
@@ -2712,6 +2752,7 @@ export function createApiServer({
             changedByUserId: context.userId,
           },
         });
+        await createSmartEventOutbox(tx, { businessId: context.businessId, eventKey: "order:" + orderId + ":status:" + body.status, eventType: body.status === "CANCELED" ? "ORDER_CANCELED" : "ORDER_STATUS_CHANGED", title: body.status === "CANCELED" ? "Order cancelled" : "Order status updated", body: "Order " + orderId + " · " + body.status, metadata: { orderId, status: body.status } });
         return tx.order.findFirst({
           where: { id: orderId, businessId: context.businessId },
           include: {
@@ -3529,6 +3570,7 @@ export function createApiServer({
             changedByUserId: context.userId,
           },
         });
+        if (body.status === "VERIFIED") await createSmartEventOutbox(tx, { businessId: context.businessId, eventKey: "payment:" + paymentId + ":verified", eventType: "PAYMENT_VERIFIED", title: "Payment confirmed", body: "Payment " + paymentId + " · " + Number(current.amount).toFixed(2), metadata: { paymentId, orderId: current.orderId } });
         return tx.payment.findFirst({
           where: { id: paymentId, businessId: context.businessId },
           include: {
@@ -3799,11 +3841,15 @@ export function createApiServer({
       businessId: context.businessId, status: { not: "CANCELED" },
       startsAt: { lt: endsAt }, endsAt: { gt: startsAt },
     }, select: { id: true } })) return sendError(reply, 409, "booking_slot_unavailable");
-    const booking = await prisma.booking.create({ data: {
-      businessId: context.businessId, customerId: body.customerId ?? null, serviceId: service?.id ?? null,
-      serviceName: service?.name || body.serviceName, startsAt, endsAt, customerNote: body.customerNote,
-      reference: `BK-${randomUUID().slice(0, 10).toUpperCase()}`,
-    } });
+    const booking = await prisma.$transaction(async (tx) => {
+      const created = await tx.booking.create({ data: {
+        businessId: context.businessId, customerId: body.customerId ?? null, serviceId: service?.id ?? null,
+        serviceName: service?.name || body.serviceName, startsAt, endsAt, customerNote: body.customerNote,
+        reference: `BK-${randomUUID().slice(0, 10).toUpperCase()}`,
+      } });
+      await createSmartEventOutbox(tx, { businessId: context.businessId, eventKey: "booking:" + created.id + ":created", eventType: "BOOKING_CREATED", title: "New booking received", body: created.serviceName + " · " + new Date(created.startsAt).toLocaleString("en-GB", { timeZone: "Asia/Phnom_Penh" }), metadata: { bookingId: created.id } });
+      return created;
+    });
     return reply.code(201).send(booking);
   }));
 
@@ -3859,7 +3905,7 @@ export function createApiServer({
           data: { businessId: business.id, displayName: body.customerName, phone },
           select: { id: true },
         });
-        return tx.booking.create({
+        const created = await tx.booking.create({
           data: {
             businessId: business.id, customerId: customer.id, serviceId: service.id,
             serviceName: service.name, reference: `BK-${randomUUID().slice(0, 10).toUpperCase()}`,
@@ -3867,6 +3913,8 @@ export function createApiServer({
           },
           select: { id: true, reference: true, serviceName: true, startsAt: true, endsAt: true, status: true },
         });
+        await createSmartEventOutbox(tx, { businessId: business.id, eventKey: "booking:" + created.id + ":created", eventType: "BOOKING_CREATED", title: "New customer booking", body: created.serviceName + " · " + new Date(created.startsAt).toLocaleString("en-GB", { timeZone: business.timezone || "Asia/Phnom_Penh" }), metadata: { bookingId: created.id } });
+        return created;
       }, { isolationLevel: "Serializable" });
       return reply.code(201).send({
         booking, message: "Your request was received. The business will confirm your appointment.",
@@ -3880,15 +3928,21 @@ export function createApiServer({
     const bookingId = parse(idSchema, request.params.bookingId);
     const body = parse(z.object({ status: z.enum(["CONFIRMED", "COMPLETED", "CANCELED", "NO_SHOW"]) }).strict(), request.body);
     if (!bookingId || !body) return sendError(reply, 400, "invalid_request");
-    const changed = await prisma.booking.updateMany({
-      where: { id: bookingId, businessId: context.businessId, status: { in: ["REQUESTED", "CONFIRMED"] } },
-      data: { status: body.status },
-    });
-    if (changed.count !== 1) return sendError(reply, 404, "booking_not_found_or_closed");
-    return prisma.booking.findFirst({
-      where: { id: bookingId, businessId: context.businessId },
-      include: { customer: { select: { id: true, displayName: true, phone: true } } },
-    });
+    const updated = await prisma.$transaction(async (tx) => {
+      const changed = await tx.booking.updateMany({
+        where: { id: bookingId, businessId: context.businessId, status: { in: ["REQUESTED", "CONFIRMED"] } },
+        data: { status: body.status },
+      });
+      if (changed.count !== 1) return null;
+      const booking = await tx.booking.findFirst({
+        where: { id: bookingId, businessId: context.businessId },
+        include: { customer: { select: { id: true, displayName: true, phone: true } } },
+      });
+      await createSmartEventOutbox(tx, { businessId: context.businessId, eventKey: "booking:" + bookingId + ":status:" + body.status, eventType: body.status === "CANCELED" ? "BOOKING_CANCELED" : "BOOKING_STATUS_CHANGED", title: body.status === "CANCELED" ? "Booking cancelled" : "Booking updated", body: booking.serviceName + " · " + body.status, metadata: { bookingId, status: body.status } });
+      return booking;
+    }, { isolationLevel: "Serializable" });
+    if (!updated) return sendError(reply, 404, "booking_not_found_or_closed");
+    return updated;
   }));
 
   app.get("/api/v1/businesses/:businessId/inventory", tenantRoute(roles.read, async ({ context }) => {
@@ -3969,6 +4023,12 @@ export function createApiServer({
       if (!product.trackInventory) throw Object.assign(new Error("Inventory tracking is not enabled."), { code: "INVENTORY_NOT_ENABLED" });
 
       const where = { businessId: context.businessId, productId: body.productId };
+      const previousItem = await tx.inventoryItem.findUnique({
+        where: { businessId_productId: where },
+        select: { quantity: true, lowStockAt: true },
+      });
+      const wasLowStock = Boolean(previousItem && previousItem.lowStockAt !== null
+        && Number(previousItem.quantity) <= Number(previousItem.lowStockAt));
       await tx.inventoryItem.upsert({
         where: { businessId_productId: where },
         create: { ...where, quantity: "0.000", unit: body.unit },
@@ -4002,13 +4062,119 @@ export function createApiServer({
         quantity: body.quantityChange.toFixed(3),
         reason: body.reason || null,
       } });
-      return {
-        ...item,
-        lowStock: item.lowStockAt !== null && Number(item.quantity) <= Number(item.lowStockAt),
-      };
+      const lowStock = item.lowStockAt !== null && Number(item.quantity) <= Number(item.lowStockAt);
+      const becameLowStock = lowStock && !wasLowStock;
+      if (becameLowStock) await createSmartEventOutbox(tx, {
+        businessId: context.businessId,
+        eventKey: "inventory:" + body.productId + ":low:" + item.updatedAt.toISOString(),
+        eventType: "INVENTORY_LOW",
+        title: "Low stock alert",
+        body: (item.product?.name || "A tracked product") + " has " + Number(item.quantity).toFixed(3) + " " + (item.unit || "units") + " remaining (threshold " + Number(item.lowStockAt).toFixed(3) + ").",
+        metadata: { productId: body.productId },
+      });
+      return { ...item, lowStock, becameLowStock };
     }, { isolationLevel: "Serializable" });
     return reply.code(200).send(result);
   }));
+
+
+  // Smart Alerts: authenticated tenant-scoped preferences and notification inbox.
+  app.get("/api/v1/businesses/:businessId/smart-alerts/preferences", tenantRoute(roles.read, async ({ context, identity }) => {
+    const saved = await prisma.notificationPreference.findUnique({ where: { businessId_userId: { businessId: context.businessId, userId: context.userId } } });
+    return {
+      enabled: saved?.enabled ?? true, inAppEnabled: saved?.inAppEnabled ?? true,
+      telegramEnabled: saved?.telegramEnabled ?? false, quietHoursStart: saved?.quietHoursStart ?? null,
+      quietHoursEnd: saved?.quietHoursEnd ?? null, language: saved?.language ?? "en",
+      eventSettings: saved?.eventSettings ?? {}, telegramLinked: Boolean(identity.telegramId),
+      telegramDeliveryAvailable: Boolean(sendTelegramMessage) && context.entitlements.featureFlags.includes("telegram_notifications"),
+      telegramEligible: context.entitlements.featureFlags.includes("telegram_notifications"),
+    };
+  }));
+  app.put("/api/v1/businesses/:businessId/smart-alerts/preferences", tenantRoute(roles.write, async ({ context, request, reply }) => {
+    const body = parse(z.object({
+      enabled: z.boolean().optional(), inAppEnabled: z.boolean().optional(), telegramEnabled: z.boolean().optional(),
+      quietHoursStart: z.string().regex(/^(?:[01]\\d|2[0-3]):[0-5]\\d$/).nullable().optional(),
+      quietHoursEnd: z.string().regex(/^(?:[01]\\d|2[0-3]):[0-5]\\d$/).nullable().optional(),
+      language: z.enum(["en", "km"]).optional(),
+      eventSettings: z.record(z.string().min(1).max(64), z.boolean()).optional(),
+    }).strict(), request.body);
+    if (!body) return sendError(reply, 400, "invalid_notification_preferences");
+    if (body.telegramEnabled === true && !context.entitlements.featureFlags.includes("telegram_notifications")) return sendError(reply, 402, "feature_not_in_plan", { feature: "telegram_notifications", planCode: context.subscription.plan.code, action: "upgrade_plan" });
+    const saved = await prisma.notificationPreference.upsert({
+      where: { businessId_userId: { businessId: context.businessId, userId: context.userId } },
+      create: { businessId: context.businessId, userId: context.userId, ...body }, update: body,
+    });
+    return { enabled: saved.enabled, inAppEnabled: saved.inAppEnabled, telegramEnabled: saved.telegramEnabled,
+      quietHoursStart: saved.quietHoursStart, quietHoursEnd: saved.quietHoursEnd, language: saved.language,
+      eventSettings: saved.eventSettings, telegramLinked: true, telegramDeliveryAvailable: Boolean(sendTelegramMessage) };
+  }));
+  app.get("/api/v1/businesses/:businessId/smart-alerts/notifications", tenantRoute(roles.read, async ({ context, request, reply }) => {
+    const query = parse(z.object({ limit: z.coerce.number().int().min(1).max(100).default(30), unreadOnly: z.enum(["true", "false"]).default("false") }).strict(), request.query);
+    if (!query) return sendError(reply, 400, "invalid_notification_query");
+    const where = { businessId: context.businessId, userId: context.userId, ...(query.unreadOnly === "true" ? { readAt: null } : {}) };
+    const [items, unreadCount] = await Promise.all([
+      prisma.businessNotification.findMany({ where, orderBy: { createdAt: "desc" }, take: query.limit }),
+      prisma.businessNotification.count({ where: { businessId: context.businessId, userId: context.userId, readAt: null } }),
+    ]);
+    return { items, unreadCount };
+  }));
+  app.patch("/api/v1/businesses/:businessId/smart-alerts/notifications/:notificationId/read", tenantRoute(roles.read, async ({ context, request, reply }) => {
+    const notificationId = parse(idSchema, request.params.notificationId);
+    if (!notificationId) return sendError(reply, 400, "invalid_notification_id");
+    const changed = await prisma.businessNotification.updateMany({
+      where: { id: notificationId, businessId: context.businessId, userId: context.userId, readAt: null },
+      data: { readAt: new Date() },
+    });
+    if (!changed.count) return sendError(reply, 404, "notification_not_found");
+    return reply.code(204).send();
+  }));
+  app.post("/api/v1/businesses/:businessId/smart-alerts/test-telegram", tenantRoute(roles.write, async ({ context, identity, reply }) => {
+    if (!context.entitlements.featureFlags.includes("telegram_notifications")) return sendError(reply, 402, "feature_not_in_plan", { feature: "telegram_notifications", planCode: context.subscription.plan.code, action: "upgrade_plan" });
+    if (!sendTelegramMessage) return sendError(reply, 503, "telegram_delivery_unavailable");
+    try {
+      await sendTelegramMessage(String(identity.telegramId), "✅ SmartBiz test alert\\n\\nTelegram notifications are reachable from this account.");
+      return { sent: true };
+    } catch {
+      return sendError(reply, 502, "telegram_test_delivery_failed", { hint: "Open the SmartBiz bot in Telegram and press Start, then try again." });
+    }
+  }));
+  app.get("/api/v1/businesses/:businessId/smart-reports/overview", tenantRoute(roles.read, async ({ context, request, reply }) => {
+    const query = parse(z.object({ days: z.coerce.number().int().refine((value) => [7, 30, 90].includes(value)).default(30) }).strict(), request.query);
+    if (!query) return sendError(reply, 400, "invalid_report_period");
+    const business = await prisma.business.findFirst({ where: { id: context.businessId }, select: { type: true, currency: true, timezone: true } });
+    const periodStart = new Date(Date.now() - query.days * 86400000);
+    if (["SERVICE", "CLINIC"].includes(business?.type)) {
+      const [total, requested, confirmed, completed, canceled, noShow, upcoming] = await Promise.all([
+        prisma.booking.count({ where: { businessId: context.businessId, startsAt: { gte: periodStart } } }),
+        prisma.booking.count({ where: { businessId: context.businessId, startsAt: { gte: periodStart }, status: "REQUESTED" } }),
+        prisma.booking.count({ where: { businessId: context.businessId, startsAt: { gte: periodStart }, status: "CONFIRMED" } }),
+        prisma.booking.count({ where: { businessId: context.businessId, startsAt: { gte: periodStart }, status: "COMPLETED" } }),
+        prisma.booking.count({ where: { businessId: context.businessId, startsAt: { gte: periodStart }, status: "CANCELED" } }),
+        prisma.booking.count({ where: { businessId: context.businessId, startsAt: { gte: periodStart }, status: "NO_SHOW" } }),
+        prisma.booking.count({ where: { businessId: context.businessId, startsAt: { gt: new Date() }, status: { not: "CANCELED" } } }),
+      ]);
+      const recommendations = total < 5
+        ? [{ title: "Build a reliable booking sample", reason: "Fewer than five bookings are recorded in this period.", action: "Share the booking page and record every appointment before changing capacity or pricing." }]
+        : canceled / total >= 0.15
+          ? [{ title: "Reduce booking cancellations", reason: Math.round(canceled / total * 100) + "% of bookings were canceled.", action: "Test a confirmation and reminder process, then compare the next period." }]
+          : [{ title: "Maintain booking momentum", reason: "Booking activity is being recorded.", action: "Review peak demand and service mix in Booking Intelligence." }];
+      return { category: business.type, periodDays: query.days, periodStart, periodEnd: new Date(), bookings: { total, requested, confirmed, completed, canceled, noShow, upcoming }, recommendations };
+    }
+    const [orders, newCustomers, topItems] = await Promise.all([
+      prisma.order.groupBy({ by: ["currency"], where: { businessId: context.businessId, status: "COMPLETED", createdAt: { gte: periodStart } }, _sum: { total: true }, _count: { _all: true } }),
+      prisma.customer.count({ where: { businessId: context.businessId, createdAt: { gte: periodStart } } }),
+      prisma.orderItem.groupBy({ by: ["productName"], where: { businessId: context.businessId, order: { status: "COMPLETED", createdAt: { gte: periodStart } } }, _sum: { quantity: true, lineTotal: true }, _count: { _all: true }, orderBy: { _sum: { lineTotal: "desc" } }, take: 5 }),
+    ]);
+    const recommendations = !orders.length
+      ? [{ title: "Start measuring completed sales", reason: "No completed orders are recorded in this period.", action: "Record orders through SmartBiz to unlock revenue and product insights." }]
+      : topItems.length
+        ? [{ title: "Test a bundle with your best seller", reason: topItems[0].productName + " leads recorded product sales in this period.", action: "Create a complementary product bundle and compare average order value." }]
+        : [];
+    return { category: business.type, periodDays: query.days, periodStart, periodEnd: new Date(),
+      revenueByCurrency: orders.map((row) => ({ currency: row.currency, revenue: Number(row._sum.total || 0), completedOrders: row._count._all })),
+      newCustomers, topItems: topItems.map((row) => ({ name: row.productName, quantity: Number(row._sum.quantity || 0), sales: Number(row._sum.lineTotal || 0) })), recommendations };
+  }));
+
 
   return app;
 }

@@ -10,8 +10,9 @@
     customers: [{ view: "customers", label: "Customer list" }, { view: "crm", label: "Segments & activity" }, { view: "loyalty", label: "Loyalty" }],
     growth: [{ view: "marketing", label: "Campaigns" }, { view: "retention", label: "Retention" }, { view: "analytics", label: "Analytics" }],
     settings: [{ view: "billing", label: "Billing & plans" }, { view: "profile", label: "Business profile" }, { view: "online-store", label: "Online store" }, { view: "availability", label: "Booking availability" }],
+    intelligence: [{ view: "smart-reports", label: "Smart Reports" }, { view: "smart-alerts", label: "Smart Alerts" }, { view: "notifications", label: "Notifications" }],
   };
-  const defaultViews = { home: "overview", sales: "orders", catalog: "products", customers: "customers", growth: "marketing", settings: "billing" };
+  const defaultViews = { home: "overview", sales: "orders", catalog: "products", customers: "customers", growth: "marketing", settings: "billing", intelligence: "smart-reports" };
   const viewGroups = Object.fromEntries(Object.entries(navigationSections).flatMap(([group, items]) =>
     items.map((item) => [item.view, group])));
   if (webApp) { webApp.ready(); webApp.expand(); }
@@ -687,6 +688,116 @@
         submit.disabled = true;
       }
       panel.append(submit); root.append(panel);
+
+    } else if (state.view === "smart-alerts") {
+      const prefs = await api(base + "/smart-alerts/preferences");
+      const panel = node("section", undefined, "panel");
+      panel.append(node("h2", "Smart Alerts"));
+      panel.append(node("p", "Choose which business events reach you. In-app alerts are available now; Telegram alerts are sent to your Telegram account connected to this SmartBiz workspace."));
+      const master = node("input"); master.type = "checkbox"; master.checked = prefs.enabled;
+      const masterLabel = node("label", "Enable Smart Alerts"); masterLabel.prepend(master); panel.append(masterLabel);
+      const inApp = node("input"); inApp.type = "checkbox"; inApp.checked = prefs.inAppEnabled;
+      const inAppLabel = node("label", "In-app notifications"); inAppLabel.prepend(inApp); panel.append(inAppLabel);
+      const telegram = node("input"); telegram.type = "checkbox"; telegram.checked = prefs.telegramEnabled;
+      telegram.disabled = !prefs.telegramEligible || !prefs.telegramDeliveryAvailable || !prefs.telegramLinked;
+      const telegramLabel = node("label", "Telegram notifications"); telegramLabel.prepend(telegram); panel.append(telegramLabel);
+      panel.append(node("small", !prefs.telegramEligible ? "Telegram alerts are included with Pro and Pro+ plans." : !prefs.telegramDeliveryAvailable ? "Telegram delivery is not active on this server." : !prefs.telegramLinked ? "Open SmartBiz through your Telegram account to connect." : "Notifications are sent to the Telegram account used to open this workspace."));
+      panel.append(node("h3", "Quiet hours"), node("p", "Optional. Non-urgent Telegram alerts will be paused during these hours (business local time)."));
+      const quietStart = node("input"); quietStart.type = "time"; quietStart.value = prefs.quietHoursStart || ""; quietStart.setAttribute("aria-label", "Quiet hours start");
+      const quietEnd = node("input"); quietEnd.type = "time"; quietEnd.value = prefs.quietHoursEnd || ""; quietEnd.setAttribute("aria-label", "Quiet hours end");
+      panel.append(node("label", "Start"), quietStart, node("label", "End"), quietEnd, node("h3", "Event preferences"));
+      const serviceBusiness = ["SERVICE", "CLINIC"].includes(state.business.type);
+      const eventList = serviceBusiness
+        ? [["BOOKING_CREATED","New booking"],["BOOKING_STATUS_CHANGED","Booking status updated"],["BOOKING_CANCELED","Booking cancelled"],["CUSTOMER_CREATED","New customer"]]
+        : [["ORDER_CREATED","New order"],["ORDER_STATUS_CHANGED","Order status updated"],["ORDER_CANCELED","Order cancelled"],["PAYMENT_VERIFIED","Payment confirmed"],["CUSTOMER_CREATED","New customer"],["INVENTORY_LOW","Low stock"]];
+      const eventInputs = {};
+      eventList.forEach(([key,label]) => {
+        const input = node("input"); input.type = "checkbox"; input.checked = prefs.eventSettings?.[key] !== false;
+        const wrap = node("label", label); wrap.prepend(input); panel.append(wrap); eventInputs[key] = input;
+      });
+      const language = node("select");
+      [["en","English"],["km","ខ្មែរ (Khmer)"]].forEach(([value,label]) => { const option=node("option",label); option.value=value; language.append(option); });
+      language.value = prefs.language === "km" ? "km" : "en";
+      panel.append(node("label", "Notification language"), language);
+      const save = node("button", "Save alert preferences", "primary"); save.type = "button";
+      save.addEventListener("click", async () => {
+        save.disabled = true;
+        const eventSettings = Object.fromEntries(Object.entries(eventInputs).map(([key,input]) => [key,input.checked]));
+        try {
+          await api(base + "/smart-alerts/preferences", { method: "PUT", body: JSON.stringify({
+            enabled: master.checked, inAppEnabled: inApp.checked, telegramEnabled: telegram.checked,
+            quietHoursStart: quietStart.value || null, quietHoursEnd: quietEnd.value || null,
+            language: language.value, eventSettings,
+          }) });
+          message("Smart Alert preferences saved.", "success");
+        } catch (error) { message(error.message, "error"); }
+        finally { save.disabled = false; }
+      });
+      const test = node("button", "Send test Telegram notification", "secondary"); test.type = "button";
+      test.disabled = !prefs.telegramEligible || !prefs.telegramDeliveryAvailable || !prefs.telegramLinked;
+      test.addEventListener("click", async () => {
+        test.disabled = true;
+        try { await api(base + "/smart-alerts/test-telegram", { method: "POST", body: "{}" }); message("Test Telegram notification sent. Check your Telegram chat.", "success"); }
+        catch (error) { message(error.message, "error"); }
+        finally { test.disabled = false; }
+      });
+      panel.append(save, test); root.append(panel);
+    } else if (state.view === "notifications") {
+      const data = await api(base + "/smart-alerts/notifications?limit=50");
+      const panel = node("section", undefined, "panel");
+      panel.append(node("h2", "Notification center"), node("p", data.unreadCount + " unread notification" + (data.unreadCount === 1 ? "" : "s")));
+      if (!data.items.length) panel.append(node("p", "You are all caught up. New orders, bookings and business updates will appear here."));
+      data.items.forEach((item) => {
+        const card = node("article", undefined, "item");
+        const heading = node("div", undefined, "order-heading");
+        heading.append(node("strong", item.title));
+        if (!item.readAt) heading.append(node("span", "NEW", "crm-segment-badge crm-segment-new"));
+        card.append(heading, node("p", item.body), node("small", new Date(item.createdAt).toLocaleString()));
+        if (!item.readAt) {
+          const read = node("button", "Mark as read", "secondary"); read.type = "button";
+          read.addEventListener("click", async () => {
+            try { await api(base + "/smart-alerts/notifications/" + encodeURIComponent(item.id) + "/read", { method: "PATCH" }); await renderView(); }
+            catch (error) { message(error.message, "error"); }
+          });
+          card.append(read);
+        }
+        panel.append(card);
+      });
+      root.append(panel);
+    } else if (state.view === "smart-reports") {
+      const controls = node("section", undefined, "panel analytics-controls");
+      controls.append(node("h2", "Smart Reports"));
+      const period = node("select");
+      [[7,"Last 7 days"],[30,"Last 30 days"],[90,"Last 90 days"]].forEach(([value,label]) => { const option=node("option",label); option.value=String(value); period.append(option); });
+      period.value = "30"; controls.append(node("label","Reporting period"),period);
+      const content = node("div"); root.append(controls,content);
+      const metric = (value,label) => { const card=node("div",undefined,"stat"); card.append(node("b",value),node("span",label)); return card; };
+      const load = async (days) => {
+        content.replaceChildren(node("section","Analysing business activity…","panel"));
+        const report = await api(base + "/smart-reports/overview?days=" + encodeURIComponent(days));
+        content.replaceChildren();
+        const stats = node("div",undefined,"stats analytics-kpis");
+        if (report.bookings) {
+          stats.append(metric(report.bookings.total,"Bookings in period"),metric(report.bookings.requested,"Awaiting confirmation"),metric(report.bookings.completed,"Completed appointments"),metric(report.bookings.upcoming,"Upcoming bookings"));
+          const status = node("section",undefined,"panel"); status.append(node("h3","Booking performance"));
+          status.append(node("p",report.bookings.canceled + " cancelled · " + report.bookings.noShow + " no-shows"));
+          content.append(stats,status);
+        } else {
+          report.revenueByCurrency.forEach(row => stats.append(metric(row.currency + " " + Number(row.revenue).toLocaleString(undefined,{maximumFractionDigits:2}),"Completed revenue · " + row.completedOrders + " orders")));
+          stats.append(metric(report.newCustomers,"New customers")); content.append(stats);
+          const products = node("section",undefined,"panel"); products.append(node("h3","Top-selling products"));
+          if (!report.topItems.length) products.append(node("p","No product sales recorded in this period."));
+          report.topItems.forEach(item => { const row=node("div",undefined,"home-order-row"); row.append(node("strong",item.name),node("span",Number(item.quantity).toLocaleString()+" sold")); products.append(row); });
+          content.append(products);
+        }
+        const ai = node("section",undefined,"panel smart-ai-panel"); ai.append(node("span","SMARTBIZ BUSINESS ADVISOR","smart-ai-label"),node("h3","Recommended next actions"));
+        if (!report.recommendations?.length) ai.append(node("p","Continue recording business activity to generate stronger recommendations."));
+        (report.recommendations || []).forEach(rec => { const row=node("article",undefined,"smart-ai-card"); row.append(node("strong",rec.title),node("small",rec.reason),node("p",rec.action)); ai.append(row); });
+        ai.append(node("small","Recommendations are based on recorded business data and are not guarantees of future results."));
+        content.append(ai);
+      };
+      period.addEventListener("change",()=>load(Number(period.value)).catch(error=>message(error.message,"error")));
+      await load(30);
     } else if (state.view === "analytics") {
       const controls = node("section", undefined, "panel analytics-controls");
       const title = node("h2", "Revenue & retention analytics");

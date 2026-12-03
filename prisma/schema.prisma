@@ -186,6 +186,8 @@ model User {
   loyaltyTransactions LoyaltyTransaction[] @relation("LoyaltyTransactionCreator")
   createdTelegramLinks CustomerTelegramLink[] @relation("TelegramCustomerLinkCreator")
   startedCampaignDeliveries MarketingCampaignDelivery[] @relation("CampaignDeliveryStarter")
+  notificationPreferences NotificationPreference[]
+  notifications BusinessNotification[]
 
   @@index([username])
 }
@@ -233,6 +235,9 @@ model Business {
   pilotLeads MerchantPilotLead[]
   membershipCards MembershipCard[]
   telegramJoinTokens CustomerTelegramJoin[]
+  notificationPreferences NotificationPreference[]
+  notifications BusinessNotification[]
+  notificationOutbox NotificationOutbox[]
 
   @@index([type, isActive])
   @@index([createdByUserId])
@@ -933,3 +938,74 @@ model CampaignOfferRedemption {
   @@index([businessId, customerId, status])
 }
 
+
+
+enum NotificationOutboxStatus {
+  PENDING
+  PROCESSING
+  SENT
+  FAILED
+}
+
+model NotificationPreference {
+  id               String   @id @default(cuid())
+  businessId       String
+  userId           String
+  enabled          Boolean  @default(true)
+  inAppEnabled     Boolean  @default(true)
+  telegramEnabled  Boolean  @default(false)
+  quietHoursStart  String?
+  quietHoursEnd    String?
+  language         String   @default("en")
+  eventSettings    Json     @default("{}")
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  business Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  user     User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([businessId, userId])
+  @@index([userId, updatedAt])
+}
+
+model BusinessNotification {
+  id         String   @id @default(cuid())
+  businessId String
+  userId     String
+  eventType  String
+  sourceEventKey String
+  title      String
+  body       String   @db.Text
+  metadata   Json?
+  readAt     DateTime?
+  createdAt  DateTime @default(now())
+
+  business Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  user     User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([businessId, id])
+  @@unique([businessId, userId, sourceEventKey])
+  @@index([businessId, userId, readAt, createdAt])
+}
+
+model NotificationOutbox {
+  id             String                 @id @default(cuid())
+  businessId     String
+  eventKey       String
+  eventType      String
+  payload        Json
+  status         NotificationOutboxStatus @default(PENDING)
+  attempts       Int                    @default(0)
+  nextAttemptAt  DateTime               @default(now())
+  lastError      String?
+  processedAt    DateTime?
+  createdAt      DateTime               @default(now())
+  updatedAt      DateTime               @updatedAt
+
+  business Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+
+  @@unique([businessId, id])
+  @@unique([businessId, eventKey])
+  @@index([status, nextAttemptAt])
+  @@index([businessId, createdAt])
+}
