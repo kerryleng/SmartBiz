@@ -61,5 +61,9 @@ test("denies membership when the business itself is inactive", async () => {
 
 test("enforces role authorization after tenant membership is resolved", () => {
   const context = { businessId: "business-a", role: "STAFF" };
-  assert.throws(() => requireTenantRole(context, ["OWNER", "ADMIN"]), TenantAccessError);\n  assert.equal(requireTenantRole(context, ["STAFF"]), context);
+  assert.throws(
+    () => requireTenantRole(context, ["OWNER", "ADMIN"]),
+    TenantAccessError,
+  );
+  assert.equal(requireTenantRole(context, ["STAFF"]), context);
 });
