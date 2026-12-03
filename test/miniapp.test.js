@@ -43,6 +43,7 @@ test("serves Mini App client which sends Telegram initData in authorization head
   assert.ok(response.body.includes("Business profile"));
   assert.ok(response.body.includes("dashboard/summary"));
   assert.ok(response.body.includes("Save profile"));
+  assert.ok(response.body.includes('form.dataset.create === "profile" ? "PATCH" : "POST"'));
   assert.ok(response.body.includes("inventory/adjustments"));
   assert.ok(response.body.includes("data-create"));
   assert.ok(!response.body.includes("telegramId:"));
