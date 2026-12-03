@@ -422,6 +422,11 @@
               const performance = await api(base + `/marketing/campaigns/${encodeURIComponent(campaign.id)}/performance`);
               previewPanel.replaceChildren(node("h2", `Campaign results · ${performance.campaignName}`));
               const resultStats = node("div", undefined, "analytics-grid");
+              const resultMetric = (value, label) => {
+                const cardMetric = node("div", undefined, "stat");
+                cardMetric.append(node("b", value), node("span", label));
+                return cardMetric;
+              };
               [
                 [performance.delivery?.sentCount ?? 0, "Messages sent"],
                 [performance.uniqueClicks, "Customers who clicked"],
@@ -429,7 +434,7 @@
                 [performance.convertedCustomers, "Customers converted"],
                 [performance.convertedOrders, "Completed orders attributed"],
                 [`${Number(performance.conversionRate).toFixed(1)}%`, "Click-to-customer conversion"],
-              ].forEach(([value,label]) => resultStats.append(metricCard(value,label)));
+              ].forEach(([value,label]) => resultStats.append(resultMetric(value,label)));
               previewPanel.append(resultStats);
               if (!performance.attributedRevenueByCurrency.length) {
                 previewPanel.append(node("p", "No completed orders have been attributed to this campaign yet."));
