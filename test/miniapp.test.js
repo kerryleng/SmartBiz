@@ -46,6 +46,14 @@ test("serves public merchant pilot intake and private pilot desk without cache",
   await app.close();
 });
 
+test("redirects the root URL, including tracking query parameters, to the Mini App", async () => {
+  const app = createApiServer({ prisma: {}, botToken: "miniapp-test-token" });
+  const response = await app.inject({ method: "GET", url: "/?utm_source=chatgpt.com" });
+  assert.equal(response.statusCode, 302);
+  assert.equal(response.headers.location, "/app");
+  await app.close();
+});
+
 test("serves Telegram Mini App shell with security and cache headers", async () => {
   const app = createApiServer({ prisma: {}, botToken: "miniapp-test-token" });
   const response = await app.inject({ method: "GET", url: "/app" });
