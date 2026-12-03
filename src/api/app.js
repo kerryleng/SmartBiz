@@ -106,6 +106,7 @@ export function createApiServer({
   getTelegramBotUsername = () => null,
   sendTelegramMessage = null,
   trackingBaseUrl = null,
+  runRetentionAutomation = null,
 }) {
   const app = Fastify({ logger: { level: "error" }, bodyLimit: 1024 * 1024 });
   let publicTrackingOrigin = null;
@@ -720,6 +721,144 @@ export function createApiServer({
 
   // CRM uses completed orders as purchases; pending and canceled orders do not
   // inflate customer value or repeat-purchase segments.
+  app.get("/api/v1/businesses/:businessId/retention-automation",
+    tenantRoute(roles.read, async ({ context }) => {
+      const config = await prisma.customerRetentionAutomation.findUnique({
+        where: { businessId: context.businessId },
+      });
+      const runs = config ? await prisma.customerRetentionRun.findMany({
+        where: { businessId: context.businessId, automationId: config.id },
+        take: 10,
+        orderBy: { startedAt: "desc" },
+        select: {
+          id: true, status: true, startedAt: true, finishedAt: true,
+          eligibleCount: true, sentCount: true, failedCount: true, skippedCount: true,
+          lastError: true, campaign: { select: { id: true, name: true } },
+        },
+      }) : [];
+      return { config, runs };
+    })
+  );
+
+  app.get("/api/v1/businesses/:businessId/retention-automation/preview",
+    tenantRoute(roles.read, async ({ context }) => {
+      const config = await prisma.customerRetentionAutomation.findUnique({
+        where: { businessId: context.businessId },
+        select: { id: true, inactivityDays: true, cooldownDays: true, maxRecipientsPerRun: true },
+      });
+      const inactivityDays = config?.inactivityDays ?? 30;
+      const cooldownDays = config?.cooldownDays ?? 30;
+      const now = new Date();
+      const inactiveCutoff = new Date(now.getTime() - inactivityDays * 86400000);
+      const purchaseGroups = await prisma.order.groupBy({
+        by: ["customerId"],
+        where: { businessId: context.businessId, status: "COMPLETED", customerId: { not: null } },
+        _max: { createdAt: true },
+      });
+      const lapsedIds = purchaseGroups
+        .filter((group) => group.customerId && group._max?.createdAt && group._max.createdAt <= inactiveCutoff)
+        .map((group) => group.customerId);
+      if (!lapsedIds.length) {
+        return {
+          inactivityDays, cooldownDays, maxRecipientsPerRun: config?.maxRecipientsPerRun ?? 25,
+          lapsedCustomers: 0, optedInCustomers: 0, telegramLinkedCustomers: 0,
+          cooldownEligibleCustomers: 0, estimatedRecipients: 0,
+        };
+      }
+      const lapsedWhere = { businessId: context.businessId, id: { in: lapsedIds } };
+      const [lapsedCustomers, optedInCustomers, telegramLinkedCustomers, cooldownEligibleCustomers] = await Promise.all([
+        prisma.customer.count({ where: lapsedWhere }),
+        prisma.customer.count({ where: { ...lapsedWhere, marketingOptIn: true } }),
+        prisma.customer.count({ where: { ...lapsedWhere, marketingOptIn: true, telegramId: { not: null } } }),
+        config ? prisma.customer.count({
+          where: {
+            ...lapsedWhere,
+            marketingOptIn: true,
+            telegramId: { not: null },
+            retentionContacts: {
+              none: {
+                businessId: context.businessId,
+                automationId: config.id,
+                lastSentAt: { gte: new Date(now.getTime() - cooldownDays * 86400000) },
+              },
+            },
+          },
+        }) : prisma.customer.count({
+          where: { ...lapsedWhere, marketingOptIn: true, telegramId: { not: null } },
+        }),
+      ]);
+      const dailyLimit = config?.maxRecipientsPerRun ?? 25;
+      return {
+        inactivityDays, cooldownDays, maxRecipientsPerRun: dailyLimit,
+        lapsedCustomers, optedInCustomers, telegramLinkedCustomers,
+        cooldownEligibleCustomers,
+        estimatedRecipients: Math.min(cooldownEligibleCustomers, dailyLimit),
+      };
+    })
+  );
+
+  app.put("/api/v1/businesses/:businessId/retention-automation",
+    tenantRoute(roles.write, async ({ request, context, identity, reply }) => {
+      const body = parse(z.object({
+        enabled: z.boolean(),
+        inactivityDays: z.coerce.number().int().min(14).max(365),
+        cooldownDays: z.coerce.number().int().min(7).max(180),
+        maxRecipientsPerRun: z.coerce.number().int().min(1).max(100),
+        messageTemplate: z.string().trim().min(10).max(1000),
+        offerType: z.enum(["PERCENT", "FIXED"]).nullable().default(null),
+        discountValue: z.coerce.number().positive().max(100000000).nullable().default(null),
+        maxDiscount: z.coerce.number().positive().max(100000000).nullable().default(null),
+        offerValidDays: z.coerce.number().int().min(1).max(30).default(7),
+      }).strict().refine((value) => {
+        if (!value.offerType) return value.discountValue === null && value.maxDiscount === null;
+        if (value.discountValue === null || value.discountValue <= 0) return false;
+        if (value.offerType === "PERCENT" && value.discountValue > 100) return false;
+        if (value.offerType === "FIXED" && value.maxDiscount !== null) return false;
+        return true;
+      }), request.body);
+      if (!body) return sendError(reply, 400, "invalid_request");
+      const actor = await prisma.user.findUnique({
+        where: { telegramId: BigInt(identity.telegramId) }, select: { id: true },
+      });
+      if (!actor) return sendError(reply, 401, "unauthorized");
+      const existing = await prisma.customerRetentionAutomation.findUnique({
+        where: { businessId: context.businessId },
+        select: { id: true, enabled: true, nextRunAt: true, createdByUserId: true },
+      });
+      const nextRunAt = !body.enabled ? null
+        : !existing?.enabled || !existing.nextRunAt
+          ? new Date(Date.now() + 60000)
+          : existing.nextRunAt;
+      const data = {
+        ...body,
+        discountValue: body.discountValue === null ? null : body.discountValue.toFixed(2),
+        maxDiscount: body.maxDiscount === null ? null : body.maxDiscount.toFixed(2),
+        nextRunAt,
+        updatedByUserId: actor.id,
+      };
+      return reply.code(existing ? 200 : 201).send(await prisma.customerRetentionAutomation.upsert({
+        where: { businessId: context.businessId },
+        create: { ...data, businessId: context.businessId, createdByUserId: actor.id },
+        update: data,
+      }));
+    })
+  );
+
+  app.post("/api/v1/businesses/:businessId/retention-automation/run-now",
+    tenantRoute(roles.write, async ({ context, reply }) => {
+      if (typeof runRetentionAutomation !== "function") return sendError(reply, 503, "retention_runner_unavailable");
+      const config = await prisma.customerRetentionAutomation.findUnique({
+        where: { businessId: context.businessId },
+        select: { id: true, enabled: true },
+      });
+      if (!config?.enabled) return sendError(reply, 409, "retention_automation_disabled");
+      const result = await runRetentionAutomation(config.id, { force: true });
+      if (["UNAVAILABLE", "ALREADY_RUNNING"].includes(result.status)) return sendError(reply, 503, "retention_runner_unavailable");
+      if (["NOT_DUE", "NOT_CLAIMED"].includes(result.status)) return sendError(reply, 409, "retention_run_not_claimed");
+      return reply.code(200).send(result);
+    })
+  );
+
   app.get("/api/v1/businesses/:businessId/crm/summary", tenantRoute(roles.read, async ({ context }) => {
     const [totalCustomers, purchaseGroups] = await Promise.all([
       prisma.customer.count({ where: { businessId: context.businessId } }),
