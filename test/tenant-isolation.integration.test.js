@@ -65,7 +65,6 @@ test("PostgreSQL enforces tenant-scoped relationships and membership boundaries"
           total: "10.00",
         },
       }),
-      "Business A order must not reference Business B customer",
     );
 
     await assert.rejects(
@@ -80,7 +79,6 @@ test("PostgreSQL enforces tenant-scoped relationships and membership boundaries"
           lineTotal: "10.00",
         },
       }),
-      "Business A order item must not reference Business B product",
     );
 
     const scopedOrders = await prisma.order.findMany({
