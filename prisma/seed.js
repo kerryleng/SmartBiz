@@ -1,6 +1,15 @@
-const { PrismaClient } = require("@prisma/client");
+import "dotenv/config";
+import { PrismaPg } from "@prisma/adapter-pg";
+import { PrismaClient } from "../src/generated/prisma/client.js";
 
-const prisma = new PrismaClient();
+if (!process.env.DATABASE_URL) {
+  throw new Error("DATABASE_URL is required to seed SmartBiz plans.");
+}
+
+const adapter = new PrismaPg({
+  connectionString: process.env.DATABASE_URL
+});
+const prisma = new PrismaClient({ adapter });
 
 const plans = [
   { code: "FREE", name: "Free", monthlyPrice: "0.00", annualPrice: "0.00" },
@@ -31,11 +40,11 @@ async function main() {
   console.log("SmartBiz subscription plans seeded.");
 }
 
-main()
-  .catch((error) => {
-    console.error("Plan seeding failed:", error);
-    process.exitCode = 1;
-  })
-  .finally(async () => {
-    await prisma.$disconnect();
-  });
+try {
+  await main();
+} catch (error) {
+  console.error("Plan seeding failed:", error);
+  process.exitCode = 1;
+} finally {
+  await prisma.$disconnect();
+}
