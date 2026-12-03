@@ -21,6 +21,10 @@ function basePrisma(role = "OWNER") {
     businessMember: { findFirst: async () => ({
       businessId: "tenant-one", role, business: { id: "tenant-one", isActive: true },
     }) },
+    subscription: { findUnique: async () => ({
+      status: "ACTIVE",
+      plan: { id: "plan-free", code: "FREE", name: "Free", entitlements: { tier: "FREE", featureFlags: [], limits: {} } },
+    }) },
   };
 }
 
@@ -65,5 +69,49 @@ test("clinic booking endpoints reject non-clinic businesses", async () => {
   });
   assert.equal(response.statusCode, 403);
   assert.equal(response.json().error, "clinic_booking_only");
+  await app.close();
+});
+
+test("inactive subscriptions cannot use tenant APIs", async () => {
+  const prisma = basePrisma();
+  prisma.subscription.findUnique = async () => ({
+    status: "PAST_DUE",
+    plan: { id: "plan-free", code: "FREE", name: "Free", entitlements: { tier: "FREE", featureFlags: [], limits: {} } },
+  });
+  const app = createApiServer({ prisma, botToken: token });
+  const response = await app.inject({
+    method: "GET", url: "/api/v1/businesses/tenant-one/context", headers,
+  });
+  assert.equal(response.statusCode, 402);
+  assert.equal(response.json().error, "subscription_inactive");
+  assert.equal(response.json().details.status, "PAST_DUE");
+  await app.close();
+});
+
+test("tenant subscription endpoint returns server-side plan entitlements", async () => {
+  const prisma = basePrisma();
+  const app = createApiServer({ prisma, botToken: token });
+  const response = await app.inject({
+    method: "GET", url: "/api/v1/businesses/tenant-one/subscription", headers,
+  });
+  assert.equal(response.statusCode, 200);
+  assert.equal(response.json().status, "ACTIVE");
+  assert.equal(response.json().plan.code, "FREE");
+  assert.deepEqual(response.json().plan.entitlements.limits, {});
+  await app.close();
+});
+
+test("malformed plan entitlements fail closed", async () => {
+  const prisma = basePrisma();
+  prisma.subscription.findUnique = async () => ({
+    status: "ACTIVE",
+    plan: { id: "plan-free", code: "FREE", name: "Free", entitlements: null },
+  });
+  const app = createApiServer({ prisma, botToken: token });
+  const response = await app.inject({
+    method: "GET", url: "/api/v1/businesses/tenant-one/context", headers,
+  });
+  assert.equal(response.statusCode, 503);
+  assert.equal(response.json().error, "plan_configuration_error");
   await app.close();
 });
