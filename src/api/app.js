@@ -9,6 +9,34 @@ const idSchema = z.string().min(1).max(128).regex(/^[a-zA-Z0-9_-]+$/);
 const nameSchema = z.string().trim().min(1).max(160);
 const moneySchema = z.coerce.number().finite().min(0).max(100000000);
 const quantitySchema = z.coerce.number().finite().min(0).max(100000000);
+const CRM_RECENCY_DAYS = 30;
+const crmSegments = ["ALL", "NEW", "REPEAT", "AT_RISK", "NO_PURCHASE"];
+
+function crmSegment(completedOrderCount, lastPurchaseAt, now = Date.now()) {
+  if (!completedOrderCount || !lastPurchaseAt) return "NO_PURCHASE";
+  const ageDays = Math.floor((now - new Date(lastPurchaseAt).getTime()) / 86400000);
+  if (ageDays >= CRM_RECENCY_DAYS) return "AT_RISK";
+  return completedOrderCount >= 2 ? "REPEAT" : "NEW";
+}
+
+function crmPurchaseStats(groups, now = Date.now()) {
+  const summary = {
+    purchasingCustomers: groups.length,
+    repeatCustomers: 0,
+    newCustomers: 0,
+    atRiskCustomers: 0,
+    attributedSalesTotal: 0,
+  };
+  for (const group of groups) {
+    const count = group._count?._all ?? 0;
+    const segment = crmSegment(count, group._max?.createdAt, now);
+    if (segment === "REPEAT") summary.repeatCustomers += 1;
+    if (segment === "NEW") summary.newCustomers += 1;
+    if (segment === "AT_RISK") summary.atRiskCustomers += 1;
+    summary.attributedSalesTotal += Number(group._sum?.total ?? 0);
+  }
+  return summary;
+}
 const roles = {
   read: ["OWNER", "ADMIN", "MANAGER", "STAFF"],
   write: ["OWNER", "ADMIN", "MANAGER"],
@@ -309,6 +337,106 @@ export function createApiServer({ prisma, botToken, getTelegramStatus = () => "s
     return reply.code(201).send(await prisma.product.create({
       data: { ...body, businessId: context.businessId, price: body.price.toFixed(2) },
     }));
+  }));
+
+  // CRM uses completed orders as purchases; pending and canceled orders do not
+  // inflate customer value or repeat-purchase segments.
+  app.get("/api/v1/businesses/:businessId/crm/summary", tenantRoute(roles.read, async ({ context }) => {
+    const [totalCustomers, purchaseGroups] = await Promise.all([
+      prisma.customer.count({ where: { businessId: context.businessId } }),
+      prisma.order.groupBy({
+        by: ["customerId"],
+        where: { businessId: context.businessId, status: "COMPLETED", customerId: { not: null } },
+        _sum: { total: true },
+        _count: { _all: true },
+        _max: { createdAt: true },
+      }),
+    ]);
+    const purchaseStats = crmPurchaseStats(purchaseGroups);
+    return {
+      totalCustomers,
+      neverPurchased: Math.max(0, totalCustomers - purchaseStats.purchasingCustomers),
+      repeatCustomers: purchaseStats.repeatCustomers,
+      newCustomers: purchaseStats.newCustomers,
+      atRiskCustomers: purchaseStats.atRiskCustomers,
+      purchasingCustomers: purchaseStats.purchasingCustomers,
+      attributedSalesTotal: purchaseStats.attributedSalesTotal,
+      recencyWindowDays: CRM_RECENCY_DAYS,
+    };
+  }));
+
+  app.get("/api/v1/businesses/:businessId/crm/customers", tenantRoute(roles.read, async ({ context, request, reply }) => {
+    const query = parse(z.object({
+      search: z.string().trim().max(100).optional(),
+      segment: z.enum(crmSegments).default("ALL"),
+      limit: z.coerce.number().int().min(1).max(100).default(100),
+    }).strict(), request.query);
+    if (!query) return sendError(reply, 400, "invalid_query");
+
+    const customerWhere = {
+      businessId: context.businessId,
+      ...(query.search ? { OR: [
+        { displayName: { contains: query.search, mode: "insensitive" } },
+        { firstName: { contains: query.search, mode: "insensitive" } },
+        { lastName: { contains: query.search, mode: "insensitive" } },
+        { phone: { contains: query.search } },
+        { email: { contains: query.search, mode: "insensitive" } },
+      ] } : {}),
+    };
+    const [customers, purchaseGroups] = await Promise.all([
+      prisma.customer.findMany({
+        where: customerWhere,
+        take: query.limit,
+        orderBy: { createdAt: "desc" },
+        include: {
+          orders: {
+            where: { businessId: context.businessId, status: "COMPLETED" },
+            take: 5,
+            orderBy: { createdAt: "desc" },
+            select: {
+              id: true, orderNumber: true, total: true, currency: true, createdAt: true,
+              items: { select: { productName: true, quantity: true } },
+            },
+          },
+        },
+      }),
+      prisma.order.groupBy({
+        by: ["customerId"],
+        where: { businessId: context.businessId, status: "COMPLETED", customerId: { not: null } },
+        _sum: { total: true },
+        _count: { _all: true },
+        _max: { createdAt: true },
+      }),
+    ]);
+
+    const purchasesByCustomer = new Map(purchaseGroups.map((group) => [group.customerId, group]));
+    const now = Date.now();
+    const records = customers.map((customer) => {
+      const purchases = purchasesByCustomer.get(customer.id);
+      const completedOrderCount = purchases?._count?._all ?? 0;
+      const lastPurchaseAt = purchases?._max?.createdAt ?? null;
+      const segment = crmSegment(completedOrderCount, lastPurchaseAt, now);
+      const daysSinceLastPurchase = lastPurchaseAt
+        ? Math.max(0, Math.floor((now - new Date(lastPurchaseAt).getTime()) / 86400000))
+        : null;
+      return {
+        id: customer.id,
+        displayName: customer.displayName,
+        firstName: customer.firstName,
+        lastName: customer.lastName,
+        phone: customer.phone,
+        email: customer.email,
+        notes: customer.notes,
+        createdAt: customer.createdAt,
+        completedOrderCount,
+        lifetimeValue: Number(purchases?._sum?.total ?? 0),
+        lastPurchaseAt,
+        daysSinceLastPurchase,
+        segment,
+        recentPurchases: customer.orders,
+      };
+    });
+    return records.filter((record) => query.segment === "ALL" || record.segment === query.segment);
   }));
 
   app.get("/api/v1/businesses/:businessId/customers", tenantRoute(roles.read, async ({ context, request, reply }) => {
