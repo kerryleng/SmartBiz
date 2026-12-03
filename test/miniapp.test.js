@@ -87,7 +87,6 @@ test("serves Mini App client which sends Telegram initData in authorization head
   assert.ok(response.body.includes("Add menu item"));
   assert.ok(response.body.includes("Appointment duration (minutes)"));
   assert.ok(response.body.includes("Customer booking page"));
-  assert.ok(response.body.includes("Request appointment"));
   assert.ok(response.body.includes("categorySelect.name = \"categoryId\""));
   assert.ok(response.body.includes("Add a customer"));
   assert.ok(response.body.includes("/crm/summary"));
@@ -358,6 +357,7 @@ test("clinic storefront presents a service catalog and contact-to-book action wi
   assert.ok(response.body.includes("Consultations"));
   assert.ok(response.body.includes("Book appointment"));
   assert.ok(response.body.includes("Find available times"));
+  assert.ok(response.body.includes("Request appointment"));
   await app.close();
 });
 
