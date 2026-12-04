@@ -53,6 +53,26 @@
     "Please open SmartBiz from your Telegram bot to continue.":"សូមបើក SmartBiz តាមរយៈ Telegram bot របស់អ្នក ដើម្បីបន្ត។",
     "Creating your workspace…":"កំពុងបង្កើតកន្លែងគ្រប់គ្រងអាជីវកម្ម…",
     "Workspace created. Loading your businesses…":"បានបង្កើតកន្លែងគ្រប់គ្រងរួចរាល់។ កំពុងផ្ទុកអាជីវកម្មរបស់អ្នក…",
+    "SERVICE OPERATIONS":"ប្រតិបត្តិការសេវាកម្ម",
+    "Booking calendar":"ប្រតិទិនការកក់",
+    "Review and manage customer appointments.":"ពិនិត្យ និងគ្រប់គ្រងការណាត់ជួបរបស់អតិថិជន។",
+    "Set availability":"កំណត់ម៉ោងទទួលការកក់",
+    "Customer booking page":"ទំព័រកក់សម្រាប់អតិថិជន",
+    "Booking demand insights":"ការយល់ដឹងអំពីតម្រូវការកក់",
+    "Understand demand, repeat visits and appointment patterns from recorded bookings.":"ស្វែងយល់ពីតម្រូវការ ការមកប្រើសេវាម្តងទៀត និងលំនាំនៃការណាត់ជួប តាមរយៈទិន្នន័យការកក់។",
+    "Booking intelligence reporting period":"រយៈពេលរបាយការណ៍ការកក់",
+    "Repeat booking rate":"អត្រាការកក់ម្តងទៀត",
+    "Cancellation rate":"អត្រាលុបចោល",
+    "No-show rate":"អត្រាមិនមកតាមការណាត់",
+    "Upcoming · next 7 days":"ការកក់នាពេលខាងមុខ · ៧ ថ្ងៃបន្ទាប់",
+    "No previous-period baseline is available yet.":"មិនទាន់មានទិន្នន័យរយៈពេលមុនសម្រាប់ប្រៀបធៀបទេ។",
+    "Service demand will appear after customers submit bookings.":"តម្រូវការសេវាកម្មនឹងបង្ហាញនៅពេលអតិថិជនចាប់ផ្តើមធ្វើការកក់។",
+    "Peak booking patterns":"លំនាំពេលវេលាកក់ដែលមានតម្រូវការខ្ពស់",
+    "Day patterns need more booking data.":"ត្រូវការទិន្នន័យការកក់បន្ថែម ដើម្បីបង្ហាញលំនាំតាមថ្ងៃ។",
+    "Hour patterns need more booking data.":"ត្រូវការទិន្នន័យការកក់បន្ថែម ដើម្បីបង្ហាញលំនាំតាមម៉ោង។",
+    "Smart AI recommendations":"ការណែនាំឆ្លាតវៃពី Smart AI",
+    "Keep recording booking outcomes to unlock more recommendations.":"បន្តកត់ត្រាលទ្ធផលការកក់ ដើម្បីទទួលបានការណែនាំបន្ថែម។",
+    "Updating booking insights…":"កំពុងធ្វើបច្ចុប្បន្នភាពការយល់ដឹងអំពីការកក់…",
     "Select a business":"ជ្រើសរើសអាជីវកម្ម","Back":"ត្រឡប់ក្រោយ","Create another business":"បង្កើតអាជីវកម្មមួយទៀត"
   };
   const t = (value) => state.language === "km" && typeof value === "string"
@@ -247,8 +267,7 @@
     form.hidden = !openOnLoad;
     toggle.addEventListener("click", () => {
       const open = form.hidden;
-      form.hidden = !open;
-      toggle.textContent = open ? "×" : "+";
+      form.hidden = !open;      toggle.textContent = open ? "×" : "+";
       toggle.setAttribute("aria-expanded", String(open));
       if (open) form.querySelector("input:not([type='hidden']), select, textarea")?.focus({ preventScroll: true });
     });
@@ -447,8 +466,7 @@
             + Math.abs(data.bookings.changePercent).toFixed(1) + "% bookings vs the previous period.";
         insightsContent.append(node("p", trend, "booking-intelligence-trend"));
 
-        const demand = node("div", undefined, "booking-intelligence-grid");
-        const servicesPanel = node("section", undefined, "booking-intelligence-subpanel");
+        const demand = node("div", undefined, "booking-intelligence-grid");        const servicesPanel = node("section", undefined, "booking-intelligence-subpanel");
         servicesPanel.append(node("h3", "Most requested services"));
         if (!data.topServices.length) servicesPanel.append(node("p", "Service demand will appear after customers submit bookings."));
         data.topServices.forEach((service, index) => {
@@ -713,8 +731,7 @@
         if (!data.topItems.length) topPanel.append(node("p", "No item-level sales yet. Record completed orders with item details to unlock trends."));
         const maxUnits = Math.max(1, ...data.topItems.map((item) => Number(item.unitsSold || 0)));
         data.topItems.forEach((item, index) => {
-          const row = node("div", undefined, "review-item-row");
-          const heading = node("div", undefined, "review-item-heading");
+          const row = node("div", undefined, "review-item-row");          const heading = node("div", undefined, "review-item-heading");
           const copy = node("div");
           copy.append(node("strong", (index + 1) + ". " + item.name));
           copy.append(node("small", (item.category ? item.category + " · " : "") + item.orders + " orders"));
@@ -914,7 +931,6 @@
         submit.disabled = true;
       }
       panel.append(submit); root.append(panel);
-
     } else if (state.view === "smart-alerts") {
       const prefs = await api(base + "/smart-alerts/preferences");
       const panel = node("section", undefined, "panel");
@@ -1113,8 +1129,7 @@
           metricCard(data.campaigns.convertedOrders, "Attributed completed orders"),
           metricCard(data.campaigns.reservedOffers, "Offers reserved"),
           metricCard(data.campaigns.redeemedOffers, "Offers redeemed"),
-          metricCard(percent(data.campaigns.conversionRate), "Click-to-customer conversion"),
-        );
+          metricCard(percent(data.campaigns.conversionRate), "Click-to-customer conversion"),        );
         campaignPanel.append(campaignStats);
         data.campaigns.attributedRevenueByCurrency.forEach((row) => {
           campaignPanel.append(metricCard(amount(row.currency,row.revenue), `Attributed sales · ${row.currency}`));
@@ -1313,8 +1328,7 @@
         info.append(node("strong", category.name));
         const assignedCount = records.filter((record) => record.categoryId === category.id).length;
         info.append(node("small", assignedCount + " assigned " + labels.plural.toLowerCase()));
-        row.append(info);
-        const controls = node("div", undefined, "category-management-actions");
+        row.append(info);        const controls = node("div", undefined, "category-management-actions");
         const rename = node("button", "Rename", "secondary"); rename.type = "button";
         rename.addEventListener("click", async () => {
           const name = window.prompt("Rename category", category.name);
@@ -1513,8 +1527,7 @@
           const result = await api(base + "/retention-automation/run-now", { method: "POST", body: JSON.stringify({}) });
           message(`Retention run finished: ${result.sentCount ?? 0} messages sent, ${result.failedCount ?? 0} failed.`, "success");
           await renderView();
-        } catch (error) { message(error.message, "error"); }
-        finally { runNow.disabled = false; }
+        } catch (error) { message(error.message, "error"); }        finally { runNow.disabled = false; }
       });
       actions.append(refresh,runNow);
       previewPanel.append(actions);
@@ -1713,8 +1726,7 @@
         card.append(heading);
         card.append(node("small", `Segment: ${campaign.audienceSegment.replaceAll("_", " ")} · ${new Date(campaign.createdAt).toLocaleDateString()}`, "crm-contact"));
         if (campaign.promotionText) card.append(node("small", `Offer: ${campaign.promotionText}`, "crm-contact"));
-        const actions = node("div", undefined, "crm-actions");
-        const preview = node("button", "Preview audience", "secondary"); preview.type = "button";
+        const actions = node("div", undefined, "crm-actions");        const preview = node("button", "Preview audience", "secondary"); preview.type = "button";
         preview.addEventListener("click", async () => {
           preview.disabled = true;
           try {
@@ -1995,8 +2007,7 @@
         const contact = [customer.phone,customer.email].filter(Boolean).join(" · ");
         if (contact) card.append(node("small", contact, "crm-contact"));
         if (customer.phoneVerifiedAt) card.append(node("small", "Phone verified", "crm-contact"));
-        if (customer.membershipCard?.status === "ACTIVE") card.append(node("small", "Membership: " + customer.membershipCard.memberNumber, "crm-contact"));
-        card.append(node("small", customer.marketingOptIn ? "Marketing: opted in" : "Marketing: not opted in", "crm-contact"));
+        if (customer.membershipCard?.status === "ACTIVE") card.append(node("small", "Membership: " + customer.membershipCard.memberNumber, "crm-contact"));        card.append(node("small", customer.marketingOptIn ? "Marketing: opted in" : "Marketing: not opted in", "crm-contact"));
         card.append(node("small", customer.telegramLinked ? "Telegram: linked" : "Telegram: not linked", "crm-contact"));
         if (customer.marketingConsentUpdatedAt) {
           card.append(node("small", `Preference updated: ${new Date(customer.marketingConsentUpdatedAt).toLocaleString()}`, "crm-contact"));
@@ -2195,8 +2206,7 @@
       });
       const canManagePayments = ["OWNER", "ADMIN", "MANAGER"].includes(state.business.role);
       const canRefundPayments = ["OWNER", "ADMIN"].includes(state.business.role);
-      const form = node("form", undefined, "panel");
-      form.dataset.create = "payment";
+      const form = node("form", undefined, "panel");      form.dataset.create = "payment";
       form.append(node("h2", "Record a payment"));
       if (!canManagePayments) form.append(node("p", "Only owners, admins and managers can record or update payments."));
       const orderLabel = node("label", "Order"); orderLabel.htmlFor = "payment-order";
@@ -2395,8 +2405,7 @@
       const snapshot = await api(base + "/subscription/billing");
       const panel = node("section", undefined, "panel");
       panel.append(node("h2", "SmartBiz plans & billing"));
-      const current = snapshot.subscription;
-      panel.append(node("p", current
+      const current = snapshot.subscription;      panel.append(node("p", current
         ? "Current plan: " + current.planName + " · " + current.status + (current.currentPeriodEnd ? " · ends " + new Date(current.currentPeriodEnd).toLocaleDateString() : "")
         : "No subscription record found."));
       if (current && current.earlyAdopter) panel.append(node("p", "Early-adopter protection: USD 5 per month while this subscription remains continuously active."));
@@ -2595,8 +2604,7 @@
       urlInput.value = storeUrl;
       urlInput.setAttribute("aria-label", "Public store URL");
       const actions = node("div", undefined, "store-link-actions");
-      const copyButton = node("button", "Copy URL", "secondary");
-      copyButton.type = "button";
+      const copyButton = node("button", "Copy URL", "secondary");      copyButton.type = "button";
       copyButton.addEventListener("click", async () => {
         try {
           if (navigator.clipboard?.writeText) {
@@ -2795,8 +2803,7 @@
       const labels = {
         product: catalogLabels().singular.charAt(0).toUpperCase() + catalogLabels().singular.slice(1) + " saved.", customer: "Customer saved.", profile: "Business profile updated.",
         order: "Order created.", inventory: "Stock adjustment saved.", "inventory-threshold": "Low-stock alert saved.",
-        payment: "Payment recorded as pending.", "marketing-campaign": "Campaign draft saved.",
-        "retention-automation": "Retention automation settings saved.",
+        payment: "Payment recorded as pending.", "marketing-campaign": "Campaign draft saved.",        "retention-automation": "Retention automation settings saved.",
         "booking-availability": "Weekly booking availability updated.",
         "loyalty-transaction": "Loyalty points transaction recorded.",
       };
