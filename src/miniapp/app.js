@@ -417,6 +417,43 @@
         demand.append(servicesPanel, peakPanel);
         insightsContent.append(demand);
 
+        const revenuePanel = node("section", undefined, "service-revenue-panel");
+        revenuePanel.append(node("h3", "Verified service revenue"));
+        revenuePanel.append(node("p", "Revenue is counted only from payments marked VERIFIED and settled. Pending, failed and refunded payments are excluded."));
+        const currencies = data.revenue?.currencies || [];
+        if (!currencies.length || !currencies.some((entry) => entry.total > 0)) {
+          revenuePanel.append(node("p", "No verified booking payments in this reporting period yet."));
+        }
+        currencies.forEach((entry) => {
+          const currencyBlock = node("div", undefined, "service-revenue-currency");
+          const total = node("strong", entry.currency + " " + Number(entry.total).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
+          currencyBlock.append(total);
+          const daily = (entry.daily || []).slice(-14);
+          if (daily.length) {
+            const bars = node("div", undefined, "service-revenue-bars");
+            const maximum = Math.max(...daily.map((point) => Number(point.amount || 0)), 1);
+            daily.forEach((point) => {
+              const column = node("div", undefined, "service-revenue-column");
+              const bar = node("div", undefined, "service-revenue-bar");
+              bar.style.height = Math.max(3, Number(point.amount || 0) / maximum * 100) + "%";
+              bar.title = point.date + ": " + entry.currency + " " + Number(point.amount).toFixed(2);
+              const label = node("small", point.date.slice(5));
+              column.append(bar, label); bars.append(column);
+            });
+            currencyBlock.append(bars);
+          }
+          const serviceTitle = node("h4", "Revenue by service");
+          currencyBlock.append(serviceTitle);
+          (entry.byService || []).forEach((service) => {
+            const row = node("div", undefined, "service-revenue-row");
+            row.append(node("span", service.serviceName));
+            row.append(node("strong", entry.currency + " " + Number(service.amount).toFixed(2)));
+            currencyBlock.append(row);
+          });
+          revenuePanel.append(currencyBlock);
+        });
+        insightsContent.append(revenuePanel);
+
         const aiPanel = node("section", undefined, "booking-intelligence-ai");
         aiPanel.append(node("h3", "Smart AI recommendations"));
         if (!data.recommendations.length) {
