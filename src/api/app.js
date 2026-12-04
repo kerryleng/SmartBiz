@@ -3711,6 +3711,51 @@ export function createApiServer({
         }),
       ]);
 
+      const verifiedBookingPayments = await prisma.payment.findMany({
+        where: {
+          businessId, bookingId: { not: null }, status: "VERIFIED",
+          settledAt: { gte: periodStart, lte: now },
+        },
+        select: {
+          amount: true, currency: true, settledAt: true,
+          booking: { select: { serviceName: true } },
+        },
+        orderBy: { settledAt: "asc" },
+        take: 5000,
+      });
+      const revenueByCurrency = new Map();
+      const revenueDailyByCurrency = new Map();
+      const revenueByServiceCurrency = new Map();
+      for (const payment of verifiedBookingPayments) {
+        if (!payment.settledAt) continue;
+        const currency = payment.currency || "USD";
+        const amount = Number(payment.amount || 0);
+        const date = new Intl.DateTimeFormat("en-CA", {
+          timeZone: business.timezone || "Asia/Phnom_Penh",
+          year: "numeric", month: "2-digit", day: "2-digit",
+        }).format(new Date(payment.settledAt));
+        revenueByCurrency.set(currency, (revenueByCurrency.get(currency) || 0) + amount);
+        const dailyKey = currency + "|" + date;
+        revenueDailyByCurrency.set(dailyKey, (revenueDailyByCurrency.get(dailyKey) || 0) + amount);
+        const serviceName = payment.booking?.serviceName || "Other services";
+        const serviceKey = currency + "|" + serviceName;
+        revenueByServiceCurrency.set(serviceKey, (revenueByServiceCurrency.get(serviceKey) || 0) + amount);
+      }
+      const revenue = {
+        basis: "VERIFIED_BOOKING_PAYMENTS",
+        currencies: [...revenueByCurrency.entries()].map(([currency, total]) => ({
+          currency, total: Number(total.toFixed(2)),
+          daily: [...revenueDailyByCurrency.entries()]
+            .filter(([key]) => key.startsWith(currency + "|"))
+            .map(([key, amount]) => ({ date: key.slice(currency.length + 1), amount: Number(amount.toFixed(2)) })),
+          byService: [...revenueByServiceCurrency.entries()]
+            .filter(([key]) => key.startsWith(currency + "|"))
+            .map(([key, amount]) => ({ serviceName: key.slice(currency.length + 1), amount: Number(amount.toFixed(2)) }))
+            .sort((a, b) => b.amount - a.amount).slice(0, 5),
+        })),
+        verifiedPayments: verifiedBookingPayments.length,
+      };
+
       const countsByStatus = (groups) => new Map(groups.map((group) => [
         group.status, group._count?._all ?? 0,
       ]));
@@ -3824,6 +3869,7 @@ export function createApiServer({
           previousTotal: previousTotalBookings, changePercent: bookingChangePercent,
         },
         customers: { uniqueCustomers, repeatCustomers, repeatBookingRate },
+        revenue,
         rates: { cancellationRate, noShowRate },
         topServices,
         peakDays,
