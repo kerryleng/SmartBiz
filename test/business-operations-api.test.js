@@ -822,7 +822,7 @@ test("payment creation reserves only the requested amount against an order balan
   assert.equal(response.statusCode, 201, response.body);
   assert.equal(response.json().status, "PENDING");
   assert.deepEqual(createArgs.data, {
-    businessId: "tenant-one", orderId: "order-a", method: "KHQR",
+    businessId: "tenant-one", orderId: "order-a", bookingId: null, method: "KHQR",
     amount: "5.00", currency: "KHR", providerReference: "KHQR-123", status: "PENDING",
   });
   assert.deepEqual(auditCreateArgs.data, {
