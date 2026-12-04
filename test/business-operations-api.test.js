@@ -100,7 +100,10 @@ test("order status API rejects invalid transitions and prevents writes by staff"
 
 test("product list is always scoped to the authenticated tenant", async () => {
   const prisma = basePrisma();
-  prisma.product = { findMany: async (args) => {
+  prisma.product = { count: async ({ where }) => {
+    assert.equal(where.businessId, "tenant-one");
+    return 1;
+  }, findMany: async (args) => {
     assert.equal(args.where.businessId, "tenant-one");
     assert.deepEqual(args.include, { category: { select: { id: true, name: true } } });
     return [{ id: "product-a", businessId: "tenant-one", category: { id: "category-a", name: "Drinks" } }];
@@ -556,7 +559,10 @@ test("malformed plan entitlements fail closed", async () => {
 
 test("order list is scoped to the active tenant", async () => {
   const prisma = basePrisma();
-  prisma.order = { findMany: async (args) => {
+  prisma.order = { count: async ({ where }) => {
+    assert.deepEqual(where, { businessId: "tenant-one" });
+    return 1;
+  }, findMany: async (args) => {
     assert.deepEqual(args.where, { businessId: "tenant-one" });
     return [{ id: "order-a", businessId: "tenant-one", total: "12.00" }];
   } };
@@ -719,7 +725,10 @@ test("profile updates are owner/admin-only and server-scoped", async () => {
 
 test("role matrix: staff reads but cannot write; manager writes but cannot administer", async () => {
   const staff = basePrisma("STAFF");
-  staff.product = { findMany: async ({ where }) => {
+  staff.product = { count: async ({ where }) => {
+    assert.deepEqual(where, { businessId: "tenant-one" });
+    return 1;
+  }, findMany: async ({ where }) => {
     assert.deepEqual(where, { businessId: "tenant-one" });
     return [{ id: "p1", businessId: "tenant-one" }];
   }, create: async () => { throw new Error("staff write must be denied"); } };
