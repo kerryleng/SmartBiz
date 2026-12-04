@@ -1784,7 +1784,7 @@
       root.append(campaignPanel,previewPanel);
     } else if (state.view === "loyalty") {
       const [accounts, customers] = await Promise.all([api(base + "/loyalty/accounts"),api(base + "/customers?limit=100")]);
-      const canManageMembership = ["OWNER","ADMIN","MANAGER"].includes(state.business.role);
+      const canManageMembership = ["OWNER","ADMIN"].includes(state.business.role);
       const memberCount = accounts.filter((account) => account.customer?.membershipCard).length;
       const activeCount = accounts.filter((account) => account.customer?.membershipCard?.status === "ACTIVE").length;
       const summary = node("section", undefined, "panel");
