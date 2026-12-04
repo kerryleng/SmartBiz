@@ -376,7 +376,7 @@ test("service booking intelligence returns tenant-scoped demand, repeat-visit an
 
   prisma.business = { findFirst: async ({ where }) => {
     assert.deepEqual(where, { id: "tenant-one" });
-    return { type: "SERVICE", timezone: "Asia/Phnom_Penh" };
+    return { type: "SERVICE", timezone: "Asia/Phnom_Penh", currency: "USD" };
   } };
   prisma.booking = {
     groupBy: async ({ by, where }) => {
@@ -424,6 +424,12 @@ test("service booking intelligence returns tenant-scoped demand, repeat-visit an
       return 2;
     },
   };
+  prisma.payment = { findMany: async ({ where }) => {
+    assert.equal(where.businessId, "tenant-one");
+    assert.equal(where.bookingId.not, null);
+    assert.equal(where.status, "VERIFIED");
+    return [];
+  } };
   prisma.businessAvailability = {
     findMany: async ({ where }) => {
       assert.deepEqual(where, { businessId: "tenant-one" });
@@ -816,7 +822,7 @@ test("payment creation reserves only the requested amount against an order balan
   assert.equal(response.statusCode, 201, response.body);
   assert.equal(response.json().status, "PENDING");
   assert.deepEqual(createArgs.data, {
-    businessId: "tenant-one", orderId: "order-a", method: "KHQR",
+    businessId: "tenant-one", orderId: "order-a", bookingId: null, method: "KHQR",
     amount: "5.00", currency: "KHR", providerReference: "KHQR-123", status: "PENDING",
   });
   assert.deepEqual(auditCreateArgs.data, {
