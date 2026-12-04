@@ -345,6 +345,9 @@ test("public store page renders active business catalog and hides inactive produ
   assert.ok(!response.body.includes("http://unsafe.example/image.jpg"));
   assert.ok(response.body.includes("Shop our products"));
   assert.ok(response.body.includes("Shop by category"));
+  assert.ok(response.body.includes("data-search=\"iced latte fresh coffee drinks\""));
+  assert.ok(response.body.includes("const searchable=card.dataset.search||card.textContent"));
+  assert.ok(response.body.includes("searchable.toLocaleLowerCase().includes(q)"));
   assert.ok(response.body.includes("Drinks"));
   assert.ok(response.body.includes("Official business page"));
   assert.ok(response.body.includes("Join with Telegram"));
