@@ -3373,7 +3373,7 @@ export function createApiServer({
           ] } } : {}),
         },
         include: {
-          customer: { select: { id: true, displayName: true, phone: true, email: true } },
+          customer: { select: { id: true, displayName: true, phone: true, email: true, membershipCard: { select: { id: true, memberNumber: true, status: true, createdAt: true } } } },
           transactions: {
             take: 10, orderBy: { createdAt: "desc" },
             include: { createdBy: { select: { firstName: true, lastName: true, username: true } } },
@@ -3381,6 +3381,43 @@ export function createApiServer({
         },
         orderBy: { updatedAt: "desc" },
         take: query.limit,
+      });
+    })
+  );
+
+  app.get("/api/v1/businesses/:businessId/membership-cards/:memberNumber",
+    tenantRoute(roles.read, async ({ context, request, reply }) => {
+      const memberNumber = parse(z.string().trim().min(3).max(80), request.params.memberNumber);
+      if (!memberNumber) return sendError(reply, 400, "invalid_member_number");
+      const card = await prisma.membershipCard.findFirst({
+        where: { businessId: context.businessId, memberNumber },
+        include: {
+          customer: {
+            select: { id: true, displayName: true, firstName: true, lastName: true, phone: true, email: true,
+              loyaltyAccount: { select: { balance: true } } },
+          },
+        },
+      });
+      if (!card) return sendError(reply, 404, "member_not_found");
+      return card;
+    })
+  );
+
+  app.patch("/api/v1/businesses/:businessId/membership-cards/:cardId/status",
+    tenantRoute(roles.write, async ({ request, context, reply }) => {
+      if (!roles.admin.includes(context.role)) return sendError(reply, 403, "membership_admin_only");
+      const cardId = parse(idSchema, request.params.cardId);
+      const body = parse(z.object({ status: z.enum(["ACTIVE", "SUSPENDED"]) }).strict(), request.body);
+      if (!cardId || !body) return sendError(reply, 400, "invalid_request");
+      const existing = await prisma.membershipCard.findFirst({
+        where: { id: cardId, businessId: context.businessId },
+        select: { id: true, status: true },
+      });
+      if (!existing) return sendError(reply, 404, "membership_card_not_found");
+      return prisma.membershipCard.update({
+        where: { businessId_id: { businessId: context.businessId, id: cardId } },
+        data: { status: body.status },
+        select: { id: true, memberNumber: true, status: true, updatedAt: true },
       });
     })
   );
