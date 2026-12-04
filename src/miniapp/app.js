@@ -1,7 +1,7 @@
 (() => {
   const webApp = window.Telegram?.WebApp;
   const $ = (id) => document.getElementById(id);
-  const state = { initData: webApp?.initData || "", businesses: [], business: null, view: "overview", editingProductId: null, language: "km" };
+  const state = { initData: webApp?.initData || "", businesses: [], business: null, view: "overview", editingProductId: null, language: "km", listFilters: {} };
   const translations = {
     "Your Telegram session has expired. Reopen SmartBiz from Telegram to continue.":"សម័យប្រើប្រាស់ Telegram របស់អ្នកបានផុតកំណត់។ សូមបើក SmartBiz ឡើងវិញតាម Telegram ដើម្បីបន្ត។",
     "Close and reopen SmartBiz":"បិទ ហើយបើក SmartBiz ឡើងវិញ",
@@ -201,6 +201,70 @@
     renderNavigation(group, view);
     renderView().catch((error) => message(error.message === "unauthorized" ? "telegram_session_expired" : error.message, "error"));
   }
+  function listQuery(kind) {
+    const values = state.listFilters[kind] || {};
+    const params = new URLSearchParams({ limit: "20", offset: String(values.offset || 0) });
+    if (values.search) params.set("search", values.search);
+    if (values.status) params.set("status", values.status);
+    if (values.from) params.set("from", new Date(values.from + "T00:00:00").toISOString());
+    if (values.to) params.set("to", new Date(values.to + "T23:59:59.999").toISOString());
+    return params.toString();
+  }
+  function listControls(kind, options = {}) {
+    const values = state.listFilters[kind] || {};
+    const form = node("form", undefined, "list-controls");
+    const search = node("input"); search.type = "search"; search.name = "search";
+    search.placeholder = options.searchPlaceholder || "Search..."; search.value = values.search || "";
+    form.append(search);
+    if (options.statuses) {
+      const status = node("select"); status.name = "status";
+      const all = node("option", "All statuses"); all.value = ""; status.append(all);
+      options.statuses.forEach(([value, label]) => { const option = node("option", label); option.value = value; status.append(option); });
+      status.value = values.status || ""; form.append(status);
+    }
+    if (options.dates) {
+      const from = node("input"); from.type = "date"; from.name = "from"; from.value = values.from || "";
+      const to = node("input"); to.type = "date"; to.name = "to"; to.value = values.to || "";
+      from.setAttribute("aria-label", "From date"); to.setAttribute("aria-label", "To date");
+      const dateRow = node("div", undefined, "list-date-range"); dateRow.append(from, to); form.append(dateRow);
+      const presets = node("div", undefined, "list-date-presets");
+      [["Today",0],["Yesterday",1],["7 days",7],["30 days",30]].forEach(([label, days]) => {
+        const button = node("button", label, "chip"); button.type = "button";
+        button.addEventListener("click", () => {
+          const end = new Date(), start = new Date();
+          if (days === 1) { end.setDate(end.getDate()-1); start.setDate(start.getDate()-1); }
+          else if (days > 1) start.setDate(start.getDate()-(days-1));
+          const iso = (date) => { const local = new Date(date.getTime()-date.getTimezoneOffset()*60000); return local.toISOString().slice(0,10); };
+          from.value = iso(start); to.value = iso(end);
+        }); presets.append(button);
+      });
+      const clearDates = node("button", "Clear dates", "chip"); clearDates.type = "button";
+      clearDates.addEventListener("click", () => { from.value = ""; to.value = ""; });
+      presets.append(clearDates); form.append(presets);
+    }
+    const actions = node("div", undefined, "list-control-actions");
+    const apply = node("button", "Apply filters", "primary"); apply.type = "submit";
+    const reset = node("button", "Clear", "secondary"); reset.type = "button";
+    reset.addEventListener("click", () => { state.listFilters[kind] = {}; renderView().catch((error) => message(error.message, "error")); });
+    actions.append(apply, reset); form.append(actions);
+    form.addEventListener("submit", (event) => {
+      event.preventDefault(); const data = new FormData(form);
+      state.listFilters[kind] = { search: String(data.get("search") || "").trim(), status: String(data.get("status") || ""), from: String(data.get("from") || ""), to: String(data.get("to") || ""), offset: 0 };
+      renderView().catch((error) => message(error.message, "error"));
+    });
+    return form;
+  }
+  function listPager(kind, count) {
+    const values = state.listFilters[kind] || {}, offset = values.offset || 0;
+    const row = node("div", undefined, "list-pager");
+    row.append(node("small", `Showing ${offset + 1}–${offset + count}`, "muted"));
+    const previous = node("button", "Previous", "secondary"); previous.type = "button"; previous.disabled = offset === 0;
+    previous.addEventListener("click", () => { state.listFilters[kind] = { ...values, offset: Math.max(0, offset - 20) }; renderView().catch((error) => message(error.message, "error")); });
+    const next = node("button", "Next", "secondary"); next.type = "button"; next.disabled = count < 20;
+    next.addEventListener("click", () => { state.listFilters[kind] = { ...values, offset: offset + 20 }; renderView().catch((error) => message(error.message, "error")); });
+    row.append(previous, next); return row;
+  }
+
   function listPanel(title, records, primary, secondary) {
     const panel = node("section", undefined, "panel");
     panel.append(node("h2", title));
@@ -1152,11 +1216,12 @@
       await loadAnalytics(30);
     } else if (state.view === "products") {
       const [records, categories, mediaConfig] = await Promise.all([
-        api(base + "/products"),
+        api(base + "/products?" + listQuery("products")),
         api(base + "/categories"),
         api(base + "/media/config"),
       ]);
       const labels = catalogLabels();
+      const productFilters = listControls("products", { searchPlaceholder: "Search name or SKU...", statuses: [["DRAFT","Draft"],["ACTIVE","Active"],["ARCHIVED","Archived"]] });
       const editingRecord = records.find((record) => record.id === state.editingProductId) || null;
       if (state.editingProductId && !editingRecord) state.editingProductId = null;
       const form = node("form", undefined, "panel product-editor");
@@ -1364,6 +1429,7 @@
       addPlusAction(categoryPanel, categoryForm, "Add category");
 
       const productList = node("section", undefined, "panel");
+      productList.append(productFilters);
       productList.append(node("h2", labels.section));
       if (!records.length) productList.append(node("p", "No " + labels.plural.toLowerCase() + " yet. Add your first " + labels.singular + " above."));
       records.slice(0, 100).forEach((record) => {
@@ -1402,6 +1468,7 @@
         }
         productList.append(row);
       });
+      productList.append(listPager("products", records.length));
       addPlusAction(productList, form, editingRecord ? "Close item editor" : labels.add, { open: Boolean(editingRecord) });
       root.append(categoryPanel, productList);
     } else if (state.view === "retention") {
@@ -1968,7 +2035,7 @@
       addPlusAction(accountsPanel, form, "Record loyalty points");
       root.append(accountsPanel);
     } else if (state.view === "customers") {
-      const records = await api(base + "/customers");
+      const records = await api(base + "/customers?" + listQuery("customers"));
       const form = node("form", undefined, "panel");
       form.dataset.create = "customer";
       const serviceBusiness = ["SERVICE", "CLINIC"].includes(state.business.type);
@@ -1986,6 +2053,7 @@
       const submit = node("button", "Save customer", "primary"); submit.type = "submit"; form.append(submit);
       const customerPanel = node("section", undefined, "panel");
       customerPanel.append(node("h2", serviceBusiness ? "Client list" : "Customer list"));
+      customerPanel.append(listControls("customers", { searchPlaceholder: "Search name, phone or email..." }));
       if (!records.length) customerPanel.append(node("p", "No customers yet."));
       const canManageConsent = ["OWNER","ADMIN","MANAGER"].includes(state.business.role);
       records.forEach((customer) => {
@@ -2038,10 +2106,11 @@
         }
         customerPanel.append(card);
       });
+      customerPanel.append(listPager("customers", records.length));
       addPlusAction(customerPanel, form, serviceBusiness ? "Add client" : "Add customer");
       root.append(customerPanel);
     } else if (state.view === "orders") {
-      const [records, products, customers] = await Promise.all([api(base + "/orders"), api(base + "/products?status=ACTIVE"), api(base + "/customers")]);
+      const [records, products, customers] = await Promise.all([api(base + "/orders?" + listQuery("orders")), api(base + "/products?status=ACTIVE&limit=100"), api(base + "/customers?limit=100")]);
       const form = node("form", undefined, "panel"); form.dataset.create = "order";
       form.append(node("h2", "Create an order"));
       const customerLabel = node("label", "Customer (optional)"); customerLabel.htmlFor = "order-customer";
@@ -2106,6 +2175,7 @@
       form.append(lines,addButton,submit);
       const ordersPanel = node("section", undefined, "panel");
       ordersPanel.append(node("h2", "Orders"));
+      ordersPanel.append(listControls("orders", { searchPlaceholder: "Search order, customer or phone...", dates: true, statuses: [["PENDING","Pending"],["CONFIRMED","Confirmed"],["PREPARING","Preparing"],["READY","Ready"],["COMPLETED","Completed"],["CANCELED","Canceled"]] }));
       if (!records.length) ordersPanel.append(node("p", "No orders yet."));
       const transitions = {
         PENDING: ["CONFIRMED", "CANCELED"],
@@ -2179,6 +2249,7 @@
         }
         ordersPanel.append(card);
       });
+      ordersPanel.append(listPager("orders", records.length));
       addPlusAction(ordersPanel, form, "Create order");
       root.append(ordersPanel);
     } else if (state.view === "payments") {
