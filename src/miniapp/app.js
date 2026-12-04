@@ -3,7 +3,10 @@
   const $ = (id) => document.getElementById(id);
   const state = { initData: webApp?.initData || "", businesses: [], business: null, view: "overview", editingProductId: null, language: "km" };
   const translations = {
-    "Your Telegram session has expired. Reopen SmartBiz from Telegram to continue.":"សម័យប្រើប្រាស់ Telegram របស់អ្នកបានផុតកំណត់។ សូមបើក SmartBiz ឡើងវិញតាម Telegram ដើម្បីបន្ត។",\n    "Close and reopen SmartBiz":"បិទ ហើយបើក SmartBiz ឡើងវិញ",\n    "Please close this page and reopen SmartBiz from your Telegram bot.":"សូមបិទទំព័រនេះ ហើយបើក SmartBiz ឡើងវិញពី Telegram Bot របស់អ្នក។",\n    "Overview":"ទិដ្ឋភាពទូទៅ","Orders":"ការបញ្ជាទិញ","Payments":"ការទូទាត់","Appointments":"ការណាត់ជួប",
+    "Your Telegram session has expired. Reopen SmartBiz from Telegram to continue.":"សម័យប្រើប្រាស់ Telegram របស់អ្នកបានផុតកំណត់។ សូមបើក SmartBiz ឡើងវិញតាម Telegram ដើម្បីបន្ត។",
+    "Close and reopen SmartBiz":"បិទ ហើយបើក SmartBiz ឡើងវិញ",
+    "Please close this page and reopen SmartBiz from your Telegram bot.":"សូមបិទទំព័រនេះ ហើយបើក SmartBiz ឡើងវិញពី Telegram Bot របស់អ្នក។",
+    "Overview":"ទិដ្ឋភាពទូទៅ","Orders":"ការបញ្ជាទិញ","Payments":"ការទូទាត់","Appointments":"ការណាត់ជួប",
     "Catalog":"កាតាឡុក","Inventory":"សារពើភ័ណ្ឌ","Customer list":"បញ្ជីអតិថិជន","Segments & activity":"ក្រុមអតិថិជន និងសកម្មភាព",
     "Loyalty":"សមាជិកភាព និងរង្វាន់","Campaigns":"យុទ្ធនាការផ្សព្វផ្សាយ","Retention":"ការរក្សាអតិថិជន","Analytics":"ការវិភាគ",
     "Billing & plans":"វិក្កយបត្រ និងគម្រោង","Business profile":"ព័ត៌មានអាជីវកម្ម","Online store":"ហាងអនឡាញ",
@@ -81,18 +84,38 @@
     const target = $("dashboard-message");
     target.replaceChildren();
     target.className = kind;
+    const addAction = (label, action, style = "secondary") => {
+      const button = node("button", label, style);
+      button.type = "button";
+      button.addEventListener("click", action);
+      target.append(document.createTextNode(" "), button);
+    };
     if (text === "telegram_session_expired") {
-      target.append(document.createTextNode(t("Your Telegram session has expired. Reopen SmartBiz from Telegram to continue.")));
-      const reopen = node("button", "Close and reopen SmartBiz", "secondary");
-      reopen.type = "button";
-      reopen.addEventListener("click", () => {
+      target.textContent = t("Your Telegram session has expired. Reopen SmartBiz from Telegram to continue.");
+      addAction("Close and reopen SmartBiz", () => {
         if (webApp?.close) webApp.close();
         else target.textContent = t("Please close this page and reopen SmartBiz from your Telegram bot.");
       });
-      target.append(document.createTextNode(" "), reopen);
+      return;
+    }
+    if (text === "feature_not_in_plan" || text === "subscription_inactive") {
+      target.textContent = t(text === "feature_not_in_plan"
+        ? "This feature is included in a higher SmartBiz plan."
+        : "Your SmartBiz subscription needs attention.");
+      addAction("View plans and upgrade", () => setView("billing"), "primary");
+      return;
+    }
+    if (text === "business_access_denied" || text === "membership_admin_only") {
+      target.textContent = t("You do not have permission to access this action. Ask the business owner to review your role.");
+      return;
+    }
+    if (text === "network_unavailable" || text === "service_unavailable" || text === "plan_configuration_error") {
+      target.textContent = t("SmartBiz is temporarily unavailable. Check your connection and try again.");
+      addAction("Retry", () => setView(state.view));
       return;
     }
     target.textContent = t(text);
+    if (kind === "error") addAction("Retry", () => setView(state.view));
   }
   function node(tag, text, className) {
     const el = document.createElement(tag);
@@ -101,14 +124,25 @@
     return el;
   }
   async function api(path, options = {}) {
-    if (!state.initData) throw new Error("Open SmartBiz inside Telegram to authenticate.");
-    const response = await fetch(path, {
-      ...options,
-      headers: { ...(options.body ? { "Content-Type": "application/json" } : {}),
-        Authorization: `tma ${state.initData}`, ...(options.headers || {}) },
-    });
-    const result = response.status === 204 ? null : await response.json();
-    if (response.status === 401) throw new Error("telegram_session_expired");\n    if (!response.ok) throw new Error(result?.error || `Request failed (${response.status}).`);
+    if (!state.initData) throw new Error("telegram_session_expired");
+    let response;
+    try {
+      response = await fetch(path, {
+        ...options,
+        headers: { ...(options.body ? { "Content-Type": "application/json" } : {}),
+          Authorization: `tma ${state.initData}`, ...(options.headers || {}) },
+      });
+    } catch {
+      throw new Error("network_unavailable");
+    }
+    let result = null;
+    try { result = response.status === 204 ? null : await response.json(); }
+    catch { if (!response.ok) throw new Error("service_unavailable"); }
+    if (response.status === 401) throw new Error("telegram_session_expired");
+    if (response.status === 402) throw new Error(result?.error || "subscription_inactive");
+    if (response.status === 403) throw new Error(result?.error || "business_access_denied");
+    if (response.status >= 500) throw new Error("service_unavailable");
+    if (!response.ok) throw new Error(result?.error || "request_failed");
     return result;
   }
   function catalogLabels() {
@@ -165,7 +199,7 @@
     const group = viewGroups[view] || "home";
     state.navGroup = group;
     renderNavigation(group, view);
-    renderView().catch((error) => message(error.message, "error"));
+    renderView().catch((error) => message(error.message === "unauthorized" ? "telegram_session_expired" : error.message, "error"));
   }
   function listPanel(title, records, primary, secondary) {
     const panel = node("section", undefined, "panel");
@@ -2806,6 +2840,6 @@
     show("loading");
     $("loading").textContent = "Please open SmartBiz from your Telegram bot to continue.";
   } else {
-    loadBusinesses().catch((error) => { show("loading"); $("loading").textContent = error.message; });
+    loadBusinesses().catch((error) => { show("dashboard"); message(error.message === "unauthorized" ? "telegram_session_expired" : error.message, "error"); });
   }
 })();

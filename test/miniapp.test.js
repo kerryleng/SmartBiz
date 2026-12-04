@@ -86,6 +86,13 @@ test("serves Mini App client which sends Telegram initData in authorization head
   assert.ok(response.body.includes('telegram_session_expired'));
   assert.ok(response.body.includes('Close and reopen SmartBiz'));
   assert.ok(response.body.includes('webApp.close'));
+  assert.ok(response.body.includes('response.status === 402'));
+  assert.ok(response.body.includes('response.status === 403'));
+  assert.ok(response.body.includes('response.status >= 500'));
+  assert.ok(response.body.includes('network_unavailable'));
+  assert.ok(response.body.includes('View plans and upgrade'));
+  assert.ok(response.body.includes('SmartBiz is temporarily unavailable'));
+  assert.ok(response.body.includes('addAction("Retry"'));
   assert.ok(response.body.includes("navigationSections"));
   assert.ok(response.body.includes("addPlusAction"));
   assert.ok(response.body.includes("addStandalonePlusAction"));
