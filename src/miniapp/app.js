@@ -1784,6 +1784,68 @@
       root.append(campaignPanel,previewPanel);
     } else if (state.view === "loyalty") {
       const [accounts, customers] = await Promise.all([api(base + "/loyalty/accounts"),api(base + "/customers?limit=100")]);
+      const canManageMembership = ["OWNER","ADMIN","MANAGER"].includes(state.business.role);
+      const memberCount = accounts.filter((account) => account.customer?.membershipCard).length;
+      const activeCount = accounts.filter((account) => account.customer?.membershipCard?.status === "ACTIVE").length;
+      const summary = node("section", undefined, "panel");
+      summary.append(node("h2", "Membership overview"));
+      const summaryStats = node("div", undefined, "stats");
+      [[memberCount,"Members"],[activeCount,"Active cards"],[accounts.reduce((sum,a)=>sum+Number(a.balance||0),0).toLocaleString(),"Outstanding points"]]
+        .forEach(([value,label]) => { const stat=node("div",undefined,"stat");stat.append(node("b",value),node("span",label));summaryStats.append(stat); });
+      summary.append(summaryStats);
+      root.append(summary);
+
+      const lookupPanel = node("section", undefined, "panel");
+      lookupPanel.append(node("h2", "Find / scan a member"));
+      const lookupForm = node("form", undefined, "inline-create-form");
+      const lookupInput = node("input"); lookupInput.placeholder = "Member number (e.g. SB-...)"; lookupInput.required = true;
+      lookupInput.autocomplete = "off";
+      const lookupButton = node("button", "Find member", "primary"); lookupButton.type = "submit";
+      const scanButton = node("button", "Scan QR", "secondary"); scanButton.type = "button";
+      lookupForm.append(lookupInput,lookupButton,scanButton);
+      const lookupResult = node("div");
+      lookupPanel.append(lookupForm,lookupResult);
+      root.append(lookupPanel);
+      lookupForm.addEventListener("submit", async (event) => {
+        event.preventDefault(); lookupButton.disabled = true; lookupResult.replaceChildren();
+        try {
+          const member = await api(base + "/membership-cards/" + encodeURIComponent(lookupInput.value.trim()));
+          const detail = node("article", undefined, "item");
+          detail.append(node("strong", member.customer?.displayName || member.customer?.firstName || "Member"));
+          detail.append(node("small", member.memberNumber + " · " + member.status));
+          detail.append(node("strong", Number(member.customer?.loyaltyAccount?.balance || 0) + " points"));
+          lookupResult.append(detail);
+        } catch(error) { lookupResult.append(node("p", error.message)); }
+        finally { lookupButton.disabled = false; }
+      });
+      scanButton.addEventListener("click", async () => {
+        if (!("BarcodeDetector" in window) || !navigator.mediaDevices?.getUserMedia) {
+          message("QR scanning is not supported in this browser. Enter the member number manually.", "error"); return;
+        }
+        let stream;
+        const dialog = node("section", undefined, "panel");
+        const video = node("video"); video.setAttribute("playsinline",""); video.autoplay = true; video.muted = true;
+        video.style.width = "100%"; video.style.maxHeight = "280px"; video.style.objectFit = "cover";
+        const close = node("button","Stop scanner","secondary"); close.type="button";
+        dialog.append(video,close); lookupPanel.append(dialog);
+        let stopped=false;
+        const stop=()=>{stopped=true;stream?.getTracks().forEach(track=>track.stop());dialog.remove();};
+        close.addEventListener("click",stop);
+        try {
+          stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:"environment"}},audio:false});
+          video.srcObject=stream; await video.play();
+          const detector=new BarcodeDetector({formats:["qr_code"]});
+          while(!stopped){
+            const codes=await detector.detect(video);
+            if(codes.length){
+              const raw=String(codes[0].rawValue||"");
+              const match=/^SMARTBIZ\|MEMBER\|([A-Za-z0-9_-]+)$/.exec(raw);
+              if(match){lookupInput.value=match[1];stop();lookupForm.requestSubmit();break;}
+            }
+            await new Promise(resolve=>requestAnimationFrame(resolve));
+          }
+        } catch(error) { stop(); message("Could not access the camera. Check browser permission or enter the member number manually.", "error"); }
+      });
       const form = node("form", undefined, "panel");
       form.dataset.create = "loyalty-transaction";
       form.append(node("h2", "Record loyalty points"));
@@ -1824,6 +1886,26 @@
         const displayName = account.customer?.displayName || account.customer?.phone || account.customerId;
         card.append(node("strong", displayName));
         card.append(node("strong", `${Number(account.balance)} points`, "order-total"));
+        if (account.customer?.membershipCard) {
+          const membership = account.customer.membershipCard;
+          card.append(node("small", "Member " + membership.memberNumber + " · " + membership.status, "crm-contact"));
+          if (canManageMembership) {
+            const statusButton = node("button", membership.status === "ACTIVE" ? "Suspend membership" : "Reactivate membership", "secondary");
+            statusButton.type = "button";
+            statusButton.addEventListener("click", async () => {
+              statusButton.disabled = true;
+              try {
+                const next = membership.status === "ACTIVE" ? "SUSPENDED" : "ACTIVE";
+                await api(base + "/membership-cards/" + encodeURIComponent(membership.id) + "/status", {
+                  method: "PATCH", body: JSON.stringify({ status: next }),
+                });
+                message(next === "ACTIVE" ? "Membership reactivated." : "Membership suspended.", "success");
+                await renderView();
+              } catch(error) { message(error.message,"error"); statusButton.disabled=false; }
+            });
+            card.append(statusButton);
+          }
+        }
         (account.transactions || []).forEach((entry) => {
           const sign = entry.pointsChange > 0 ? "+" : "";
           const actor = entry.createdBy
