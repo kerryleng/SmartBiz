@@ -18,6 +18,7 @@ function signedInitData() {
 const headers = { authorization: `tma ${signedInitData()}` };
 function basePrisma(role = "OWNER") {
   return {
+    $transaction: async (operations) => Promise.all(operations),
     businessMember: { findFirst: async () => ({
       businessId: "tenant-one", userId: "user-one", role, business: { id: "tenant-one", isActive: true },
     }) },
