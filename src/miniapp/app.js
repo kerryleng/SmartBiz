@@ -223,6 +223,7 @@
       status.value = values.status || ""; form.append(status);
     }
     if (options.dates) {
+      form.append(node("strong", "Custom date range"));
       const from = node("input"); from.type = "date"; from.name = "from"; from.value = values.from || "";
       const to = node("input"); to.type = "date"; to.name = "to"; to.value = values.to || "";
       from.setAttribute("aria-label", "From date"); to.setAttribute("aria-label", "To date");
