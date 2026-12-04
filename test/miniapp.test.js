@@ -82,6 +82,10 @@ test("serves Mini App client which sends Telegram initData in authorization head
   assert.equal(response.statusCode, 200);
   assert.ok(response.headers["content-type"].includes("javascript"));
   assert.ok(response.body.includes("Authorization: `tma ${state.initData}`"));
+  assert.ok(response.body.includes('response.status === 401'));
+  assert.ok(response.body.includes('telegram_session_expired'));
+  assert.ok(response.body.includes('Close and reopen SmartBiz'));
+  assert.ok(response.body.includes('webApp.close'));
   assert.ok(response.body.includes("navigationSections"));
   assert.ok(response.body.includes("addPlusAction"));
   assert.ok(response.body.includes("addStandalonePlusAction"));
