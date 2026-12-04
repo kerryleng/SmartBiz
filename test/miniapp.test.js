@@ -96,6 +96,17 @@ test("serves Mini App client which sends Telegram initData in authorization head
   assert.ok(response.body.includes("navigationSections"));
   assert.ok(response.body.includes("addPlusAction"));
   assert.ok(response.body.includes("addStandalonePlusAction"));
+  assert.ok(response.body.includes("function listControls"));
+  assert.ok(response.body.includes("function listPager"));
+  assert.ok(response.body.includes("listQuery(\"customers\")"));
+  assert.ok(response.body.includes("listQuery(\"products\")"));
+  assert.ok(response.body.includes("listQuery(\"orders\")"));
+  assert.ok(response.body.includes("Search order, customer or phone"));
+  assert.ok(response.body.includes("Search name, phone or email"));
+  assert.ok(response.body.includes("Yesterday"));
+  assert.ok(response.body.includes("7 days"));
+  assert.ok(response.body.includes("Custom date"));
+
   assert.ok(response.body.includes("aria-expanded"));
   assert.ok(response.body.includes("inline-create-form"));
   assert.ok(response.body.includes('"orders", "payments", "inventory"'));

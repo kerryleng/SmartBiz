@@ -435,6 +435,24 @@ label{margin:11px 0 5px}
 .review-chart-panel>p{font-size:10px;margin:5px 0 0}
 @media(min-width:520px){.review-chart-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
 
+
+.list-controls { display:grid; gap:10px; margin:12px 0 16px; }
+.list-controls input[type="search"], .list-controls input[type="date"], .list-controls select {
+  width:100%; min-width:0; box-sizing:border-box; min-height:44px;
+}
+.list-date-range { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
+.list-date-presets { display:flex; flex-wrap:wrap; gap:6px; }
+.list-date-presets .chip { min-height:34px; padding:6px 10px; border-radius:999px; }
+.list-control-actions { display:flex; gap:8px; }
+.list-control-actions button { flex:1; min-height:42px; }
+.list-pager { display:flex; align-items:center; justify-content:space-between; gap:8px; margin:14px 0 4px; }
+.list-pager button { min-height:38px; }
+@media (min-width:560px) {
+  .list-controls { grid-template-columns:minmax(180px,1fr) minmax(140px,.6fr); align-items:center; }
+  .list-date-range, .list-date-presets, .list-control-actions { grid-column:1 / -1; }
+  .list-control-actions { justify-content:flex-end; }
+  .list-control-actions button { flex:0 0 auto; min-width:120px; }
+}
 </style></head>
 <body><main>
 <header><div class="brand">SMARTBIZ</div><h1>Business workspace</h1><p>Manage your business operations securely from Telegram.</p></header>
