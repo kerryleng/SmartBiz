@@ -3452,80 +3452,87 @@ export function createApiServer({
       where: { businessId: context.businessId },
       include: {
         order: { select: { id: true, orderNumber: true, total: true, currency: true, status: true } },
+        booking: { select: { id: true, reference: true, serviceName: true, status: true, startsAt: true } },
         statusHistory: {
-          take: 10,
-          orderBy: { createdAt: "desc" },
+          take: 10, orderBy: { createdAt: "desc" },
           select: {
             previousStatus: true, newStatus: true, createdAt: true,
             changedBy: { select: { firstName: true, lastName: true, username: true } },
           },
         },
       },
-      orderBy: { createdAt: "desc" },
-      take: 100,
+      orderBy: { createdAt: "desc" }, take: 100,
     });
   }));
 
   app.post("/api/v1/businesses/:businessId/payments", tenantRoute(roles.write, async ({ request, context, reply }) => {
     const body = parse(z.object({
-      orderId: idSchema,
+      orderId: idSchema.optional(),
+      bookingId: idSchema.optional(),
       method: z.enum(["KHQR", "CASH", "BANK_TRANSFER", "OTHER"]),
       amount: z.coerce.number().finite().positive().max(100000000)
         .refine((value) => Math.abs(value * 100 - Math.round(value * 100)) < 0.000001),
       providerReference: z.string().trim().max(160).optional(),
-    }).strict(), request.body);
+    }).strict().refine((value) => Boolean(value.orderId) !== Boolean(value.bookingId)), request.body);
     if (!body) return sendError(reply, 400, "invalid_request");
 
     const payment = await prisma.$transaction(async (tx) => {
-      const order = await tx.order.findFirst({
-        where: { id: body.orderId, businessId: context.businessId },
-        select: { id: true, total: true, currency: true, status: true },
-      });
-      if (!order) throw Object.assign(new Error("Order not found for this business."), { code: "P2003" });
-      if (order.status === "CANCELED") {
-        throw Object.assign(new Error("Canceled orders cannot receive payments."), { code: "PAYMENT_ORDER_CANCELED" });
-      }
-
-      const reserved = await tx.payment.aggregate({
-        where: {
-          businessId: context.businessId,
-          orderId: body.orderId,
-          status: { in: ["PENDING", "VERIFYING", "VERIFIED"] },
-        },
-        _sum: { amount: true },
-      });
-      const outstanding = Number(order.total) - Number(reserved._sum.amount ?? 0);
-      if (body.amount > outstanding + 0.000001) {
-        throw Object.assign(new Error("Payment exceeds the order's outstanding balance."), { code: "PAYMENT_EXCEEDS_BALANCE" });
+      let order = null;
+      let booking = null;
+      let currency = "USD";
+      if (body.orderId) {
+        order = await tx.order.findFirst({
+          where: { id: body.orderId, businessId: context.businessId },
+          select: { id: true, total: true, currency: true, status: true },
+        });
+        if (!order) throw Object.assign(new Error("Order not found for this business."), { code: "P2003" });
+        if (order.status === "CANCELED") {
+          throw Object.assign(new Error("Canceled orders cannot receive payments."), { code: "PAYMENT_ORDER_CANCELED" });
+        }
+        const reserved = await tx.payment.aggregate({
+          where: { businessId: context.businessId, orderId: body.orderId, status: { in: ["PENDING", "VERIFYING", "VERIFIED"] } },
+          _sum: { amount: true },
+        });
+        const outstanding = Number(order.total) - Number(reserved._sum.amount ?? 0);
+        if (body.amount > outstanding + 0.000001) {
+          throw Object.assign(new Error("Payment exceeds the order's outstanding balance."), { code: "PAYMENT_EXCEEDS_BALANCE" });
+        }
+        currency = order.currency;
+      } else {
+        const business = await tx.business.findFirst({
+          where: { id: context.businessId }, select: { type: true, currency: true },
+        });
+        if (!["SERVICE", "CLINIC"].includes(business?.type)) {
+          throw Object.assign(new Error("Booking payments are only available for service businesses."), { code: "PAYMENT_BOOKING_TYPE" });
+        }
+        booking = await tx.booking.findFirst({
+          where: { id: body.bookingId, businessId: context.businessId },
+          select: { id: true, reference: true, serviceName: true, status: true, startsAt: true },
+        });
+        if (!booking) throw Object.assign(new Error("Booking not found for this business."), { code: "P2003" });
+        if (["CANCELED", "NO_SHOW"].includes(booking.status)) {
+          throw Object.assign(new Error("Canceled or no-show bookings cannot receive payments."), { code: "PAYMENT_BOOKING_CLOSED" });
+        }
+        currency = business.currency || "USD";
       }
 
       const created = await tx.payment.create({
         data: {
-          businessId: context.businessId,
-          orderId: order.id,
-          method: body.method,
-          amount: body.amount.toFixed(2),
-          currency: order.currency,
-          providerReference: body.providerReference || null,
-          status: "PENDING",
+          businessId: context.businessId, orderId: order?.id ?? null, bookingId: booking?.id ?? null,
+          method: body.method, amount: body.amount.toFixed(2), currency,
+          providerReference: body.providerReference || null, status: "PENDING",
         },
       });
       await tx.paymentStatusHistory.create({
-        data: {
-          businessId: context.businessId,
-          paymentId: created.id,
-          previousStatus: null,
-          newStatus: "PENDING",
-          changedByUserId: context.userId,
-        },
+        data: { businessId: context.businessId, paymentId: created.id, previousStatus: null, newStatus: "PENDING", changedByUserId: context.userId },
       });
       return tx.payment.findFirst({
         where: { id: created.id, businessId: context.businessId },
         include: {
           order: { select: { id: true, orderNumber: true, total: true, currency: true, status: true } },
+          booking: { select: { id: true, reference: true, serviceName: true, status: true, startsAt: true } },
           statusHistory: {
-            take: 10,
-            orderBy: { createdAt: "desc" },
+            take: 10, orderBy: { createdAt: "desc" },
             select: {
               previousStatus: true, newStatus: true, createdAt: true,
               changedBy: { select: { firstName: true, lastName: true, username: true } },
@@ -3534,12 +3541,11 @@ export function createApiServer({
         },
       });
     }, { isolationLevel: "Serializable" });
-
     return reply.code(201).send(payment);
   }));
 
-  // Verification is a recorded staff action; this endpoint does not move money
-  // or call a payment provider. Refund status is restricted to owners/admins.
+  // Verification records a staff action; it does not move money or call a provider.
+  // Refund status remains restricted to owners/admins.
   app.patch("/api/v1/businesses/:businessId/payments/:paymentId/status",
     tenantRoute(roles.write, async ({ request, context, reply }) => {
       const paymentId = parse(idSchema, request.params.paymentId);
@@ -3547,74 +3553,60 @@ export function createApiServer({
         status: z.enum(["PENDING", "VERIFYING", "VERIFIED", "FAILED", "REFUNDED"]),
       }).strict(), request.body);
       if (!paymentId || !body) return sendError(reply, 400, "invalid_request");
-      if (body.status === "REFUNDED" && !roles.admin.includes(context.role)) {
-        return sendError(reply, 403, "refund_admin_only");
-      }
+      if (body.status === "REFUNDED" && !roles.admin.includes(context.role)) return sendError(reply, 403, "refund_admin_only");
 
       const current = await prisma.payment.findFirst({
         where: { id: paymentId, businessId: context.businessId },
-        select: { id: true, orderId: true, amount: true, status: true },
+        select: { id: true, orderId: true, bookingId: true, amount: true, status: true },
       });
       if (!current) return sendError(reply, 404, "payment_not_found");
       const allowedNextStatuses = paymentStatusTransitions[current.status] ?? [];
       if (!allowedNextStatuses.includes(body.status)) {
         return sendError(reply, 409, "invalid_payment_status_transition", {
-          currentStatus: current.status,
-          requestedStatus: body.status,
-          allowedNextStatuses,
+          currentStatus: current.status, requestedStatus: body.status, allowedNextStatuses,
         });
       }
 
       const updated = await prisma.$transaction(async (tx) => {
         if (body.status === "VERIFIED" && current.orderId) {
           const order = await tx.order.findFirst({
-            where: { id: current.orderId, businessId: context.businessId },
-            select: { id: true, total: true },
+            where: { id: current.orderId, businessId: context.businessId }, select: { id: true, total: true },
           });
           if (!order) throw Object.assign(new Error("Order not found for this payment."), { code: "P2003" });
           const verified = await tx.payment.aggregate({
-            where: {
-              businessId: context.businessId,
-              orderId: current.orderId,
-              status: "VERIFIED",
-              id: { not: paymentId },
-            },
+            where: { businessId: context.businessId, orderId: current.orderId, status: "VERIFIED", id: { not: paymentId } },
             _sum: { amount: true },
           });
           if (Number(verified._sum.amount ?? 0) + Number(current.amount) > Number(order.total) + 0.000001) {
             throw Object.assign(new Error("Payment exceeds the order's outstanding balance."), { code: "PAYMENT_EXCEEDS_BALANCE" });
           }
         }
-
         const timestamps = body.status === "VERIFIED"
           ? { verifiedAt: new Date(), settledAt: new Date() }
-          : body.status === "PENDING"
-            ? { verifiedAt: null, settledAt: null }
-            : {};
+          : body.status === "PENDING" ? { verifiedAt: null, settledAt: null } : {};
         const changed = await tx.payment.updateMany({
           where: { id: paymentId, businessId: context.businessId, status: current.status },
           data: { status: body.status, ...timestamps },
         });
-        if (changed.count !== 1) {
-          throw Object.assign(new Error("Payment changed concurrently."), { code: "P2034" });
-        }
+        if (changed.count !== 1) throw Object.assign(new Error("Payment changed concurrently."), { code: "P2034" });
         await tx.paymentStatusHistory.create({
-          data: {
-            businessId: context.businessId,
-            paymentId,
-            previousStatus: current.status,
-            newStatus: body.status,
-            changedByUserId: context.userId,
-          },
+          data: { businessId: context.businessId, paymentId, previousStatus: current.status, newStatus: body.status, changedByUserId: context.userId },
         });
-        if (body.status === "VERIFIED") await createSmartEventOutbox(tx, { businessId: context.businessId, eventKey: "payment:" + paymentId + ":verified", eventType: "PAYMENT_VERIFIED", title: "Payment confirmed", body: "Payment " + paymentId + " · " + Number(current.amount).toFixed(2), metadata: { paymentId, orderId: current.orderId } });
+        if (body.status === "VERIFIED") {
+          await createSmartEventOutbox(tx, {
+            businessId: context.businessId, eventKey: "payment:" + paymentId + ":verified",
+            eventType: "PAYMENT_VERIFIED", title: "Payment confirmed",
+            body: "Payment " + paymentId + " · " + Number(current.amount).toFixed(2),
+            metadata: { paymentId, orderId: current.orderId, bookingId: current.bookingId },
+          });
+        }
         return tx.payment.findFirst({
           where: { id: paymentId, businessId: context.businessId },
           include: {
             order: { select: { id: true, orderNumber: true, total: true, currency: true, status: true } },
+            booking: { select: { id: true, reference: true, serviceName: true, status: true, startsAt: true } },
             statusHistory: {
-              take: 10,
-              orderBy: { createdAt: "desc" },
+              take: 10, orderBy: { createdAt: "desc" },
               select: {
                 previousStatus: true, newStatus: true, createdAt: true,
                 changedBy: { select: { firstName: true, lastName: true, username: true } },
@@ -3623,11 +3615,9 @@ export function createApiServer({
           },
         });
       }, { isolationLevel: "Serializable" });
-
       return reply.code(200).send(updated);
     })
   );
-
 
   app.get("/api/v1/businesses/:businessId/booking-availability", tenantRoute(roles.read, async ({ context, reply }) => {
     const business = await prisma.business.findFirst({ where: { id: context.businessId }, select: { type: true } });
