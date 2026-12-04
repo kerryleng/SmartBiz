@@ -557,11 +557,12 @@ export function createApiServer({
   // Public storefront presentation changes by business type while using the same tenant-safe catalog.
   app.get("/s/:slug", async (request, reply) => {
     const slug = parse(z.string().min(1).max(80).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/), request.params.slug);
+    const scriptNonce = Buffer.from(randomUUID()).toString("base64");
     const headers = reply
       .header("Cache-Control", "no-store")
       .header("Referrer-Policy", "no-referrer")
       .header("X-Content-Type-Options", "nosniff")
-      .header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; img-src https: data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
+      .header("Content-Security-Policy", \`default-src 'none'; script-src 'nonce-\${scriptNonce}'; style-src 'unsafe-inline'; img-src https: data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'\`);
     const escapeHtml = (value) => String(value ?? "").replace(/[&<>"']/g, (character) => ({
       "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
     })[character]);
@@ -734,10 +735,10 @@ export function createApiServer({
         '</div></section>'
       : "";
     const storefrontSearchScript = type === "ONLINE_SELLER"
-      ? '<script>(()=>{const input=document.getElementById("store-search"),count=document.getElementById("store-result-count");if(!input)return;const cards=[...document.querySelectorAll("[data-store-item]")],sections=[...document.querySelectorAll(".category-section")];function filter(){const q=input.value.trim().toLocaleLowerCase();let visible=0;cards.forEach(card=>{const show=!q||card.textContent.toLocaleLowerCase().includes(q);card.hidden=!show;if(show)visible++;});sections.forEach(section=>{section.hidden=!section.querySelector("[data-store-item]:not([hidden])");});count.textContent=visible+" products shown";}input.addEventListener("input",filter);filter();})();</script>'
+      ? '<script nonce="' + scriptNonce + '">(()=>{const input=document.getElementById("store-search"),count=document.getElementById("store-result-count");if(!input)return;const cards=[...document.querySelectorAll("[data-store-item]")],sections=[...document.querySelectorAll(".category-section")];function filter(){const q=input.value.trim().toLocaleLowerCase();let visible=0;cards.forEach(card=>{const show=!q||card.textContent.toLocaleLowerCase().includes(q);card.hidden=!show;if(show)visible++;});sections.forEach(section=>{section.hidden=!section.querySelector("[data-store-item]:not([hidden])");});count.textContent=visible+" products shown";}input.addEventListener("input",filter);filter();})();</script>'
       : "";
     const bookingScript = supportsBooking && serviceOptions
-      ? '<script>(()=>{const form=document.getElementById("store-booking-form");if(!form)return;' +
+      ? '<script nonce="' + scriptNonce + '">(()=>{const form=document.getElementById("store-booking-form");if(!form)return;' +
         'const service=document.getElementById("booking-service"),date=document.getElementById("booking-date"),time=document.getElementById("booking-time"),find=document.getElementById("booking-find"),submit=document.getElementById("booking-submit"),result=document.getElementById("booking-result");' +
         'const base="/api/v1/public/stores/' + encodeURIComponent(slug) + '";' +
         'const today=new Date(Date.now()-new Date().getTimezoneOffset()*60000).toISOString().slice(0,10);date.min=today;date.value=today;' +
