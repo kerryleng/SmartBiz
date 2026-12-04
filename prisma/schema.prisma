@@ -508,6 +508,7 @@ model Payment {
   id                String        @id @default(cuid())
   businessId        String
   orderId            String?
+  bookingId          String?
   method             PaymentMethod
   status             PaymentStatus @default(PENDING)
   amount             Decimal       @db.Decimal(12, 2)
@@ -521,11 +522,13 @@ model Payment {
 
   business     Business                @relation(fields: [businessId], references: [id], onDelete: Cascade)
   order        Order?                  @relation(fields: [businessId, orderId], references: [businessId, id], onDelete: Restrict)
+  booking      Booking?                @relation(fields: [businessId, bookingId], references: [businessId, id], onDelete: Restrict)
   statusHistory PaymentStatusHistory[]
 
   @@unique([businessId, id])
   @@index([businessId, status, createdAt])
   @@index([businessId, orderId, status])
+  @@index([businessId, bookingId, status])
   @@index([businessId, providerReference])
 }
 
@@ -611,6 +614,7 @@ model Booking {
   business Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
   customer Customer? @relation(fields: [businessId, customerId], references: [businessId, id], onDelete: Restrict)
   service  Product?  @relation("BookingService", fields: [businessId, serviceId], references: [businessId, id], onDelete: Restrict)
+  payments Payment[]
 
   @@unique([businessId, id])
   @@unique([businessId, reference])
