@@ -2000,14 +2000,31 @@ export function createApiServer({
   }));
 
   app.get("/api/v1/businesses/:businessId/products", tenantRoute(roles.read, async ({ context, request, reply }) => {
-    const query = parse(z.object({ status: z.enum(["DRAFT", "ACTIVE", "ARCHIVED"]).optional(), limit: z.coerce.number().int().min(1).max(100).default(50) }), request.query);
+    const query = parse(z.object({
+      status: z.enum(["DRAFT", "ACTIVE", "ARCHIVED"]).optional(),
+      search: z.string().trim().max(100).optional(),
+      limit: z.coerce.number().int().min(1).max(100).default(20),
+      offset: z.coerce.number().int().min(0).max(1000000).default(0),
+    }), request.query);
     if (!query) return sendError(reply, 400, "invalid_query");
-    return prisma.product.findMany({
-      where: { businessId: context.businessId, ...(query.status ? { status: query.status } : {}) },
-      take: query.limit,
-      orderBy: { createdAt: "desc" },
-      include: { category: { select: { id: true, name: true } } },
-    });
+    const where = {
+      businessId: context.businessId,
+      ...(query.status ? { status: query.status } : {}),
+      ...(query.search ? { OR: [
+        { name: { contains: query.search, mode: "insensitive" } },
+        { sku: { contains: query.search, mode: "insensitive" } },
+      ] } : {}),
+    };
+    const [total, records] = await prisma.$transaction([
+      prisma.product.count({ where }),
+      prisma.product.findMany({
+        where, skip: query.offset, take: query.limit,
+        orderBy: { createdAt: "desc" },
+        include: { category: { select: { id: true, name: true } } },
+      }),
+    ]);
+    reply.header("X-Total-Count", String(total));
+    return records;
   }));
   app.post("/api/v1/businesses/:businessId/products", tenantRoute(roles.write, async ({ request, context, reply }) => {
     const body = parse(z.object({
@@ -2329,17 +2346,25 @@ export function createApiServer({
   }));
 
   app.get("/api/v1/businesses/:businessId/customers", tenantRoute(roles.read, async ({ context, request, reply }) => {
-    const q = parse(z.object({ search: z.string().trim().max(100).optional(), limit: z.coerce.number().int().min(1).max(100).default(50) }), request.query);
+    const q = parse(z.object({
+      search: z.string().trim().max(100).optional(),
+      limit: z.coerce.number().int().min(1).max(100).default(20),
+      offset: z.coerce.number().int().min(0).max(1000000).default(0),
+    }), request.query);
     if (!q) return sendError(reply, 400, "invalid_query");
-    const customers = await prisma.customer.findMany({
-      where: { businessId: context.businessId, ...(q.search ? { OR: [
-        { displayName: { contains: q.search, mode: "insensitive" } },
-        { phone: { contains: q.search } },
-        { email: { contains: q.search, mode: "insensitive" } },
-      ] } : {}) },
-      take: q.limit, orderBy: { createdAt: "desc" },
-      include: { membershipCard: { select: { memberNumber: true, status: true } } },
-    });
+    const where = { businessId: context.businessId, ...(q.search ? { OR: [
+      { displayName: { contains: q.search, mode: "insensitive" } },
+      { phone: { contains: q.search } },
+      { email: { contains: q.search, mode: "insensitive" } },
+    ] } : {}) };
+    const [total, customers] = await prisma.$transaction([
+      prisma.customer.count({ where }),
+      prisma.customer.findMany({
+        where, skip: q.offset, take: q.limit, orderBy: { createdAt: "desc" },
+        include: { membershipCard: { select: { memberNumber: true, status: true } } },
+      }),
+    ]);
+    reply.header("X-Total-Count", String(total));
     return customers.map(({ telegramId, ...customer }) => ({
       ...customer, telegramLinked: telegramId !== null,
     }));
@@ -2428,9 +2453,33 @@ export function createApiServer({
     })
   );
 
-  app.get("/api/v1/businesses/:businessId/orders", tenantRoute(roles.read, async ({ context }) => {
-    return prisma.order.findMany({
-      where: { businessId: context.businessId },
+  app.get("/api/v1/businesses/:businessId/orders", tenantRoute(roles.read, async ({ context, request, reply }) => {
+    const q = parse(z.object({
+      search: z.string().trim().max(100).optional(),
+      status: z.enum(["PENDING", "CONFIRMED", "PREPARING", "READY", "COMPLETED", "CANCELED"]).optional(),
+      from: z.string().datetime({ offset: true }).optional(),
+      to: z.string().datetime({ offset: true }).optional(),
+      limit: z.coerce.number().int().min(1).max(100).default(20),
+      offset: z.coerce.number().int().min(0).max(1000000).default(0),
+    }).refine((v) => !v.from || !v.to || new Date(v.from) <= new Date(v.to)), request.query);
+    if (!q) return sendError(reply, 400, "invalid_query");
+    const where = {
+      businessId: context.businessId,
+      ...(q.status ? { status: q.status } : {}),
+      ...(q.search ? { OR: [
+        { orderNumber: { contains: q.search, mode: "insensitive" } },
+        { customer: { displayName: { contains: q.search, mode: "insensitive" } } },
+        { customer: { phone: { contains: q.search } } },
+      ] } : {}),
+      ...(q.from || q.to ? { createdAt: {
+        ...(q.from ? { gte: new Date(q.from) } : {}),
+        ...(q.to ? { lte: new Date(q.to) } : {}),
+      } } : {}),
+    };
+    const [total, orders] = await prisma.$transaction([
+      prisma.order.count({ where }),
+      prisma.order.findMany({
+      where, skip: q.offset, take: q.limit,
       include: {
         items: true,
         offerRedemption: {
@@ -2449,8 +2498,10 @@ export function createApiServer({
         },
       },
       orderBy: { createdAt: "desc" },
-      take: 100,
-    });
+      });
+    ]);
+    reply.header("X-Total-Count", String(total));
+    return orders;
   }));
 
   app.post("/api/v1/businesses/:businessId/orders", tenantRoute(roles.write, async ({ request, context, reply }) => {
