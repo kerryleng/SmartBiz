@@ -17,7 +17,7 @@ function signedInitData() {
 }
 const headers = { authorization: `tma ${signedInitData()}` };
 function basePrisma(role = "OWNER") {
-  return {
+  const prisma = {
     $transaction: async (operation) => typeof operation === "function" ? operation(prisma) : Promise.all(operation),
     businessMember: { findFirst: async () => ({
       businessId: "tenant-one", userId: "user-one", role, business: { id: "tenant-one", isActive: true },
@@ -27,6 +27,7 @@ function basePrisma(role = "OWNER") {
       plan: { id: "plan-test", code: "PRO_PLUS", name: "Pro+", entitlements: { tier: "PRO_PLUS", featureFlags: ["crm", "marketing_campaigns", "loyalty", "analytics", "retention_automation"], limits: { products: 100, customers: 100, campaignsPerMonth: 100 } } },
     }) },
   };
+  return prisma;
 }
 
 
