@@ -2498,7 +2498,7 @@ export function createApiServer({
         },
       },
       orderBy: { createdAt: "desc" },
-      });
+      })
     ]);
     reply.header("X-Total-Count", String(total));
     return orders;
