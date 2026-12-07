@@ -3470,9 +3470,7 @@ export function createApiServer({
         checkoutOfferText,
         offerLimits,
         `— ${campaign.business.name}`,
-      ].filter(Boolean).join("
-
-");
+      ].filter(Boolean).join("\n\n");
       const pending = await prisma.campaignDeliveryRecipient.findMany({
         where: { businessId: context.businessId, deliveryId: delivery.id, status: "PENDING" },
         orderBy: { createdAt: "asc" },
