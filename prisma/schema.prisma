@@ -446,6 +446,7 @@ model Order {
   businessId   String
   customerId   String?
   campaignAttributionId String?
+  publicCheckoutToken String?
   orderNumber  String
   status       OrderStatus @default(PENDING)
   subtotal     Decimal     @db.Decimal(12, 2)
@@ -466,6 +467,7 @@ model Order {
 
   @@unique([businessId, id])
   @@unique([businessId, orderNumber])
+  @@unique([businessId, publicCheckoutToken])
   @@index([businessId, status, createdAt])
   @@index([businessId, customerId])
   @@index([businessId, campaignAttributionId])

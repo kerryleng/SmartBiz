@@ -433,3 +433,31 @@ test("store membership join explains when the Telegram bot is unavailable", asyn
   assert.equal(createCalled, false);
   await app.close();
 });
+
+
+test("online seller storefront renders a mobile-friendly cart and checkout form", async () => {
+  const app = createApiServer({
+    prisma: { business: { findFirst: async () => ({
+      name: "Kerry Shop", type: "ONLINE_SELLER", currency: "KHR",
+      products: [{ id: "product-a", name: "Coffee Beans", description: "Arabica beans", price: "12000.00",
+        imageUrl: null, category: { id: "coffee", name: "Coffee" } }],
+    }) } },
+    botToken: "storefront-cart-test-token",
+  });
+  const response = await app.inject({ method: "GET", url: "/s/kerry-shop-a1b2c3d4" });
+  assert.equal(response.statusCode, 200);
+  assert.ok(response.body.includes('data-add-to-cart'));
+  assert.ok(response.body.includes('data-product-id="product-a"'));
+  assert.ok(response.body.includes('data-product-price="12000.00"'));
+  assert.ok(response.body.includes('id="cart-dock"'));
+  assert.ok(response.body.includes('id="cart-panel"'));
+  assert.ok(response.body.includes('id="store-checkout-form"'));
+  assert.ok(response.body.includes('name="customerName"'));
+  assert.ok(response.body.includes('name="customerPhone"'));
+  assert.ok(response.body.includes('id="checkout-submit"'));
+  assert.ok(response.body.includes('Place order request'));
+  assert.ok(response.body.includes('The seller will confirm product availability, delivery arrangements and payment'));
+  assert.ok(response.body.includes('crypto.randomUUID()'));
+  assert.ok(response.body.includes('/api/v1/public/stores/kerry-shop-a1b2c3d4/orders'));
+  await app.close();
+});

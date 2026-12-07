@@ -2268,3 +2268,126 @@ test("category creation rejects duplicate names within the same business", async
   assert.equal(createCalled, false);
   await app.close();
 });
+
+
+test("public online seller checkout creates a server-priced tenant order and is idempotent", async () => {
+  const checkoutToken = "8e03978a-8a3b-4e88-9c12-37d99a6d1f45";
+  let savedOrder = null;
+  let createCount = 0;
+  let productQuery;
+  const prisma = {
+    business: { findFirst: async ({ where }) => {
+      assert.deepEqual(where, { slug: "kerry-shop", isActive: true, type: "ONLINE_SELLER" });
+      return { id: "tenant-shop", currency: "USD" };
+    } },
+    $transaction: async (callback, options) => {
+      assert.deepEqual(options, { isolationLevel: "Serializable" });
+      return callback(prisma);
+    },
+    order: {
+      findFirst: async ({ where }) => {
+        assert.deepEqual(where, { businessId: "tenant-shop", publicCheckoutToken: checkoutToken });
+        return savedOrder;
+      },
+      create: async ({ data }) => {
+        createCount += 1;
+        assert.equal(data.business.connect.id, "tenant-shop");
+        assert.equal(data.customer.connect.businessId_id.id, "customer-shop");
+        assert.equal(data.publicCheckoutToken, checkoutToken);
+        assert.equal(data.subtotal, "25.00");
+        assert.equal(data.total, "25.00");
+        savedOrder = {
+          id: "order-shop", orderNumber: data.orderNumber, status: "PENDING",
+          subtotal: data.subtotal, total: data.total, currency: data.currency,
+          items: data.items.create.map((item, index) => ({
+            id: "line-" + index, productName: item.productName, quantity: item.quantity,
+            unitPrice: item.unitPrice, lineTotal: item.lineTotal,
+          })),
+        };
+        return savedOrder;
+      },
+    },
+    product: { findMany: async (args) => {
+      productQuery = args;
+      return [{ id: "product-shop", businessId: "tenant-shop", name: "Coffee Beans", price: "12.50", status: "ACTIVE" }];
+    } },
+    customer: {
+      findFirst: async ({ where }) => {
+        assert.deepEqual(where, { businessId: "tenant-shop", phone: "+85512345678" });
+        return null;
+      },
+      create: async ({ data }) => {
+        assert.deepEqual(data, {
+          businessId: "tenant-shop", displayName: "Dara", phone: "+85512345678", email: "dara@example.com",
+        });
+        return { id: "customer-shop" };
+      },
+    },
+    notificationOutbox: { upsert: async () => ({ id: "outbox-shop" }) },
+  };
+  const app = createApiServer({ prisma, botToken: "public-checkout-test-token" });
+  const payload = {
+    checkoutToken, customerName: "Dara", customerPhone: "+855 12 345 678",
+    customerEmail: "dara@example.com", customerNote: "Please call before delivery",
+    items: [{ productId: "product-shop", quantity: 2 }],
+  };
+  const created = await app.inject({
+    method: "POST", url: "/api/v1/public/stores/kerry-shop/orders",
+    headers: { "content-type": "application/json" }, payload,
+  });
+  assert.equal(created.statusCode, 201, created.body);
+  assert.equal(created.json().order.status, "PENDING");
+  assert.equal(created.json().order.total, "25.00");
+  assert.equal(created.json().order.items[0].unitPrice, "12.50");
+  assert.equal(created.json().duplicate, false);
+  assert.deepEqual(productQuery.where, {
+    businessId: "tenant-shop", id: { in: ["product-shop"] }, status: "ACTIVE",
+  });
+
+  const replay = await app.inject({
+    method: "POST", url: "/api/v1/public/stores/kerry-shop/orders",
+    headers: { "content-type": "application/json" }, payload,
+  });
+  assert.equal(replay.statusCode, 200, replay.body);
+  assert.equal(replay.json().duplicate, true);
+  assert.equal(replay.json().order.id, "order-shop");
+  assert.equal(createCount, 1);
+  await app.close();
+});
+
+test("public online seller checkout rejects inactive or foreign products and malformed quantities", async () => {
+  let customerCreated = false;
+  const prisma = {
+    business: { findFirst: async () => ({ id: "tenant-shop", currency: "KHR" }) },
+    $transaction: async (callback) => callback(prisma),
+    order: { findFirst: async () => null },
+    product: { findMany: async () => [] },
+    customer: {
+      findFirst: async () => null,
+      create: async () => { customerCreated = true; return { id: "customer-shop" }; },
+    },
+  };
+  const app = createApiServer({ prisma, botToken: "public-checkout-test-token" });
+  const unavailable = await app.inject({
+    method: "POST", url: "/api/v1/public/stores/kerry-shop/orders",
+    payload: {
+      checkoutToken: "d7f8d4b4-3d31-4cb0-9f21-26e50c9d1d30",
+      customerName: "Dara", customerPhone: "012345678",
+      items: [{ productId: "foreign-product", quantity: 1 }],
+    },
+  });
+  assert.equal(unavailable.statusCode, 409);
+  assert.equal(unavailable.json().error, "product_unavailable");
+  assert.equal(customerCreated, false);
+
+  const invalid = await app.inject({
+    method: "POST", url: "/api/v1/public/stores/kerry-shop/orders",
+    payload: {
+      checkoutToken: "d7f8d4b4-3d31-4cb0-9f21-26e50c9d1d30",
+      customerName: "Dara", customerPhone: "012345678",
+      items: [{ productId: "foreign-product", quantity: 0 }],
+    },
+  });
+  assert.equal(invalid.statusCode, 400);
+  await app.close();
+});

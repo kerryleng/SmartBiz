@@ -554,6 +554,131 @@ export function createApiServer({
     return headers.code(200).type("text/html; charset=utf-8").send(html);
   });
 
+  // Public seller checkout creates a pending order from server-priced active products.
+  const publicCheckoutAttempts = new Map();
+  app.post("/api/v1/public/stores/:slug/orders", async (request, reply) => {
+    const slug = parse(z.string().min(1).max(80).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/), request.params.slug);
+    const body = parse(z.object({
+      checkoutToken: z.string().uuid(),
+      customerName: z.string().trim().min(2).max(160),
+      customerPhone: z.string().trim().regex(/^\+?[0-9 ()-]{7,24}$/),
+      customerEmail: z.string().trim().email().max(254).optional(),
+      customerNote: z.string().trim().max(1000).optional(),
+      items: z.array(z.object({ productId: idSchema, quantity: z.coerce.number().int().min(1).max(99) }).strict()).min(1).max(50),
+    }).strict(), request.body);
+    if (!slug || !body) return sendError(reply, 400, "invalid_checkout_request");
+
+    const now = Date.now();
+    const ip = request.ip || "unknown";
+    const attempts = (publicCheckoutAttempts.get(ip) || []).filter((time) => now - time < 10 * 60 * 1000);
+    if (attempts.length >= 10) return sendError(reply, 429, "checkout_rate_limited");
+    attempts.push(now);
+    publicCheckoutAttempts.set(ip, attempts);
+    if (publicCheckoutAttempts.size > 5000) {
+      for (const [key, values] of publicCheckoutAttempts) {
+        if (!values.length || now - values[values.length - 1] >= 10 * 60 * 1000) publicCheckoutAttempts.delete(key);
+      }
+    }
+
+    const business = await prisma.business.findFirst({
+      where: { slug, isActive: true, type: "ONLINE_SELLER" },
+      select: { id: true, currency: true },
+    });
+    if (!business) return sendError(reply, 404, "store_not_found");
+
+    const phone = body.customerPhone.replace(/[ ()-]/g, "");
+    const quantities = new Map();
+    for (const item of body.items) quantities.set(item.productId, (quantities.get(item.productId) || 0) + item.quantity);
+    if ([...quantities.values()].some((quantity) => quantity > 99)) return sendError(reply, 400, "invalid_checkout_quantity");
+
+    try {
+      let duplicate = false;
+      const order = await prisma.$transaction(async (tx) => {
+        const existing = await tx.order.findFirst({
+          where: { businessId: business.id, publicCheckoutToken: body.checkoutToken },
+          include: { items: true },
+        });
+        if (existing) { duplicate = true; return existing; }
+
+        const productIds = [...quantities.keys()];
+        const products = await tx.product.findMany({
+          where: { businessId: business.id, id: { in: productIds }, status: "ACTIVE" },
+        });
+        if (products.length !== productIds.length) {
+          throw Object.assign(new Error("One or more products are no longer available."), { code: "CHECKOUT_PRODUCT_UNAVAILABLE" });
+        }
+        const byId = new Map(products.map((product) => [product.id, product]));
+        const items = productIds.map((productId) => {
+          const product = byId.get(productId);
+          const quantity = quantities.get(productId);
+          const unitPrice = Number(product.price);
+          if (!Number.isFinite(unitPrice) || unitPrice < 0) {
+            throw Object.assign(new Error("A product has an invalid price."), { code: "CHECKOUT_INVALID_PRICE" });
+          }
+          return { productId: product.id, productName: product.name, quantity: quantity.toFixed(3),
+            unitPrice: unitPrice.toFixed(2), lineTotal: (unitPrice * quantity).toFixed(2) };
+        });
+        const subtotal = Math.round((items.reduce((sum, item) => sum + Number(item.lineTotal), 0) + Number.EPSILON) * 100) / 100;
+        let customer = await tx.customer.findFirst({
+          where: { businessId: business.id, phone }, select: { id: true },
+        });
+        if (!customer) customer = await tx.customer.create({
+          data: { businessId: business.id, displayName: body.customerName, phone, email: body.customerEmail || null },
+          select: { id: true },
+        });
+        const orderNumber = `SB-${Date.now().toString(36).toUpperCase()}-${randomUUID().slice(0, 5).toUpperCase()}`;
+        const created = await tx.order.create({
+          data: {
+            business: { connect: { id: business.id } },
+            customer: { connect: { businessId_id: { businessId: business.id, id: customer.id } } },
+            publicCheckoutToken: body.checkoutToken,
+            orderNumber, currency: business.currency || "USD",
+            subtotal: subtotal.toFixed(2), discount: "0.00", total: subtotal.toFixed(2),
+            customerNote: body.customerNote || null,
+            items: { create: items.map((item) => ({
+              productName: item.productName, quantity: item.quantity, unitPrice: item.unitPrice, lineTotal: item.lineTotal,
+              product: { connect: { businessId_id: { businessId: business.id, id: item.productId } } },
+            })) },
+          },
+          include: { items: true },
+        });
+        await createSmartEventOutbox(tx, {
+          businessId: business.id, eventKey: "order:" + created.id + ":created",
+          eventType: "ORDER_CREATED", title: "New online order received",
+          body: created.orderNumber + " · " + created.currency + " " + Number(created.total).toFixed(2),
+          metadata: { orderId: created.id, source: "PUBLIC_STOREFRONT" },
+        });
+        return created;
+      }, { isolationLevel: "Serializable" });
+      return reply.code(duplicate ? 200 : 201).send({
+        order: { id: order.id, orderNumber: order.orderNumber, status: order.status,
+          subtotal: order.subtotal, total: order.total, currency: order.currency,
+          items: (order.items || []).map((item) => ({ productName: item.productName, quantity: item.quantity,
+            unitPrice: item.unitPrice, lineTotal: item.lineTotal })) },
+        duplicate,
+        message: "Your order request has been received. The seller will contact you to confirm availability and payment.",
+      });
+    } catch (error) {
+      if (error?.code === "CHECKOUT_PRODUCT_UNAVAILABLE") return sendError(reply, 409, "product_unavailable");
+      if (error?.code === "CHECKOUT_INVALID_PRICE") return sendError(reply, 409, "product_price_unavailable");
+      if (error?.code === "P2002") {
+        const existing = await prisma.order.findFirst({
+          where: { businessId: business.id, publicCheckoutToken: body.checkoutToken }, include: { items: true },
+        });
+        if (existing) return reply.code(200).send({
+          order: { id: existing.id, orderNumber: existing.orderNumber, status: existing.status,
+            subtotal: existing.subtotal, total: existing.total, currency: existing.currency,
+            items: (existing.items || []).map((item) => ({ productName: item.productName, quantity: item.quantity,
+              unitPrice: item.unitPrice, lineTotal: item.lineTotal })) },
+          duplicate: true, message: "Your order request has already been received.",
+        });
+      }
+      if (error?.code === "P2034") return sendError(reply, 409, "checkout_conflict_retry");
+      request.log.error({ err: error }, "Public storefront checkout failed");
+      return sendError(reply, 503, "checkout_unavailable");
+    }
+  });
+
   // Public storefront presentation changes by business type while using the same tenant-safe catalog.
   app.get("/s/:slug", async (request, reply) => {
     const slug = parse(z.string().min(1).max(80).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/), request.params.slug);
@@ -695,10 +820,14 @@ export function createApiServer({
         Number(product.price || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
       const name = escapeHtml(product.name);
       const searchable = escapeHtml([product.name, product.description || "", product.category?.name || ""].join(" ").toLowerCase());
+      const addToCart = type === "ONLINE_SELLER"
+        ? '<button class="add-to-cart" type="button" data-add-to-cart data-product-id="' + escapeHtml(product.id) +
+          '" data-product-name="' + name + '" data-product-price="' + Number(product.price || 0).toFixed(2) + '">Add to cart</button>'
+        : "";
       return '<article class="catalog-card ' + presentation.cardMode + '-card" data-store-item data-search="' + searchable + '">' +
         '<div class="catalog-photo">' + image + '</div>' +
         '<div class="catalog-copy"><h4>' + name + '</h4>' + description +
-        '<strong class="item-price">' + price + '</strong></div></article>';
+        '<strong class="item-price">' + price + '</strong>' + addToCart + '</div></article>';
     }).join("");
 
     const categorySections = categoryInfo.map((group) => {
@@ -735,7 +864,21 @@ export function createApiServer({
         '</div></section>'
       : "";
     const storefrontSearchScript = type === "ONLINE_SELLER"
-      ? '<script nonce="' + scriptNonce + '">(()=>{const input=document.getElementById("store-search"),count=document.getElementById("store-result-count");if(!input)return;const cards=[...document.querySelectorAll("[data-store-item]")],sections=[...document.querySelectorAll(".category-section")];function filter(){const q=input.value.trim().toLocaleLowerCase();let visible=0;cards.forEach(card=>{const searchable=card.dataset.search||card.textContent;const show=!q||searchable.toLocaleLowerCase().includes(q);card.hidden=!show;if(show)visible++;});sections.forEach(section=>{section.hidden=!section.querySelector("[data-store-item]:not([hidden])");});count.textContent=visible+" products shown";}input.addEventListener("input",filter);filter();})();</script>'
+      ? '<script nonce="' + scriptNonce + '">(()=>{' +
+        'const input=document.getElementById("store-search"),count=document.getElementById("store-result-count"),cartPanel=document.getElementById("cart-panel"),cartDock=document.getElementById("cart-dock"),cartItems=document.getElementById("cart-items"),cartTotal=document.getElementById("cart-total"),cartSummary=document.getElementById("cart-summary"),checkoutForm=document.getElementById("store-checkout-form"),checkoutResult=document.getElementById("checkout-result"),checkoutButton=document.getElementById("checkout-submit");' +
+        'const cards=[...document.querySelectorAll("[data-store-item]")],sections=[...document.querySelectorAll(".category-section")],cart=new Map();let checkoutToken=crypto.randomUUID();const currency=' + JSON.stringify(business.currency || "USD") + ';' +
+        'const money=value=>new Intl.NumberFormat("en-US",{minimumFractionDigits:2,maximumFractionDigits:2}).format(value);' +
+        'function filter(){const q=(input?.value||"").trim().toLocaleLowerCase();let visible=0;cards.forEach(card=>{const searchable=card.dataset.search||card.textContent;const show=!q||searchable.toLocaleLowerCase().includes(q);card.hidden=!show;if(show)visible++;});sections.forEach(section=>{section.hidden=!section.querySelector("[data-store-item]:not([hidden])");});if(count)count.textContent=visible+" products shown";}' +
+        'function renderCart(){cartItems.replaceChildren();let total=0,units=0;for(const [id,item] of cart){total+=item.price*item.quantity;units+=item.quantity;const row=document.createElement("div");row.className="cart-line";const info=document.createElement("div");const title=document.createElement("strong");title.textContent=item.name;const detail=document.createElement("span");detail.textContent=money(item.price)+" × "+item.quantity;info.append(title,detail);const controls=document.createElement("div");controls.className="cart-controls";const minus=document.createElement("button");minus.type="button";minus.textContent="−";minus.setAttribute("aria-label","Remove one "+item.name);minus.addEventListener("click",()=>changeQuantity(id,-1));const qty=document.createElement("span");qty.textContent=String(item.quantity);const plus=document.createElement("button");plus.type="button";plus.textContent="+";plus.setAttribute("aria-label","Add one "+item.name);plus.addEventListener("click",()=>changeQuantity(id,1));controls.append(minus,qty,plus);row.append(info,controls);cartItems.append(row);}cartTotal.textContent=money(total);cartSummary.textContent=units+" item"+(units===1?"":"s")+" · "+money(total)+" "+currency;cartDock.hidden=units===0;cartPanel.hidden=units===0&&!checkoutResult.textContent;}' +
+        'function changeQuantity(id,delta){const item=cart.get(id);if(!item)return;item.quantity+=delta;if(item.quantity<=0)cart.delete(id);else item.quantity=Math.min(99,item.quantity);checkoutResult.textContent="";checkoutButton.disabled=false;renderCart();}' +
+        'document.querySelectorAll("[data-add-to-cart]").forEach(button=>button.addEventListener("click",()=>{const id=button.dataset.productId,existing=cart.get(id);if(existing)existing.quantity=Math.min(99,existing.quantity+1);else cart.set(id,{name:button.dataset.productName,price:Number(button.dataset.productPrice),quantity:1});checkoutResult.textContent="";checkoutButton.disabled=false;renderCart();cartPanel.hidden=false;cartPanel.scrollIntoView({behavior:"smooth",block:"start"});}));' +
+        'document.getElementById("cart-open").addEventListener("click",()=>{cartPanel.hidden=false;cartPanel.scrollIntoView({behavior:"smooth",block:"start"});});' +
+        'document.getElementById("cart-close").addEventListener("click",()=>{cartPanel.hidden=true;});' +
+        'checkoutForm.addEventListener("submit",async event=>{event.preventDefault();if(!cart.size)return;checkoutButton.disabled=true;checkoutResult.textContent="Submitting your order…";const values=new FormData(checkoutForm);' +
+        'try{const response=await fetch("/api/v1/public/stores/' + encodeURIComponent(slug) + '/orders",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({checkoutToken,customerName:String(values.get("customerName")||"").trim(),customerPhone:String(values.get("customerPhone")||"").trim(),customerEmail:String(values.get("customerEmail")||"").trim()||undefined,customerNote:String(values.get("customerNote")||"").trim()||undefined,items:[...cart.entries()].map(([productId,item])=>({productId,quantity:item.quantity}))})});const data=await response.json();if(!response.ok)throw new Error(data.error==="product_unavailable"?"One or more products are no longer available. Please refresh your cart.":data.error==="checkout_conflict_retry"?"Please submit your order again.":data.error||"Checkout is temporarily unavailable.");' +
+        'checkoutResult.textContent="Order "+data.order.orderNumber+" received. The seller will contact you to confirm availability and payment.";cart.clear();checkoutToken=crypto.randomUUID();checkoutForm.reset();renderCart();checkoutButton.disabled=true;' +
+        '}catch(error){checkoutResult.textContent=error.message;checkoutButton.disabled=false;}});' +
+        'input?.addEventListener("input",filter);filter();renderCart();})();</script>'
       : "";
     const bookingScript = supportsBooking && serviceOptions
       ? '<script nonce="' + scriptNonce + '">(()=>{const form=document.getElementById("store-booking-form");if(!form)return;' +
@@ -779,6 +922,7 @@ export function createApiServer({
       '*{box-sizing:border-box}html{scroll-behavior:smooth;scroll-padding-top:88px}body{margin:0;background:#f5f6f8;color:#182435;font:15px/1.55 Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;-webkit-font-smoothing:antialiased}' +
       'a{color:inherit}.page-shell{width:min(100% - 32px,1080px);margin:0 auto;padding:18px 0 42px}.topbar{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:5px 0 16px}.wordmark{font-size:12px;font-weight:900;letter-spacing:.16em;color:#536276}.topbar-tag{font-size:11px;color:#8390a0}' +
       '.store-hero{position:relative;overflow:hidden;border-radius:25px;padding:clamp(24px,5vw,48px);background:radial-gradient(circle at 85% 18%,#516d8b 0,transparent 36%),linear-gradient(125deg,#14243b,#263e59 62%,#405a74);color:#fff;box-shadow:0 20px 50px rgba(25,42,64,.13)}.store-hero:after{content:"";position:absolute;width:270px;height:270px;border:1px solid rgba(255,255,255,.12);border-radius:50%;right:-88px;bottom:-164px;box-shadow:0 0 0 28px rgba(255,255,255,.025),0 0 0 56px rgba(255,255,255,.018)}.hero-inner{position:relative;z-index:1;max-width:720px}.eyebrow{font-size:10px;letter-spacing:.19em;font-weight:850;color:#c7d5e4}.identity-row{display:flex;align-items:center;gap:15px;margin:18px 0}.store-avatar{width:58px;height:58px;flex:0 0 58px;border-radius:17px;display:grid;place-items:center;background:rgba(255,255,255,.13);border:1px solid rgba(255,255,255,.2);font-size:25px;font-weight:800}.identity-copy{min-width:0}.store-avatar img{display:block;width:100%;height:100%;object-fit:contain;border-radius:inherit;background:#fff;padding:5px}.identity-copy h1{font-size:clamp(27px,5vw,40px);line-height:1.07;letter-spacing:-.035em;margin:0;overflow-wrap:anywhere}.business-type{display:inline-block;margin-top:7px;color:#d7e2ec;font-size:11px;letter-spacing:.08em;text-transform:uppercase}.hero-intro{max-width:590px;margin:13px 0 0;color:#e0e8ef;font-size:15px;line-height:1.65}.store-details{display:flex;flex-wrap:wrap;gap:8px 19px;margin-top:17px}.detail-item{display:inline-flex;align-items:center;gap:7px;color:#d7e2ec;font-size:12px}.detail-icon{font-size:16px}.hero-actions{display:flex;flex-wrap:wrap;gap:9px;margin-top:23px}.button{display:inline-flex;align-items:center;justify-content:center;min-height:43px;padding:10px 16px;border-radius:11px;text-decoration:none;font-size:13px;font-weight:800;transition:transform .15s ease,background .15s ease}.button:hover{transform:translateY(-1px)}.button-primary{background:#fff;color:#172b43}.button-outline{border:1px solid rgba(255,255,255,.45);color:#fff;background:rgba(255,255,255,.07)}' +
+      '.add-to-cart{display:inline-flex;align-items:center;justify-content:center;min-height:40px;width:100%;margin-top:12px;border:0;border-radius:10px;background:#172e49;color:#fff;font:inherit;font-size:13px;font-weight:700;cursor:pointer}.cart-panel{margin:22px 0;padding:22px;border:1px solid #dce3eb;border-radius:18px;background:#fff;scroll-margin-top:18px}.cart-panel[hidden],.cart-dock[hidden]{display:none}.cart-panel h2{margin:0 0 12px}.cart-line{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:12px 0;border-bottom:1px solid #edf0f3}.cart-line strong,.cart-line span{display:block}.cart-line span{font-size:12px;color:#68788a}.cart-controls{display:flex;align-items:center;gap:10px}.cart-controls button{width:34px;height:34px;border:1px solid #dbe2e9;border-radius:9px;background:#fff;font-size:18px}.cart-total{display:flex;justify-content:space-between;padding:14px 0;font-weight:850}.checkout-form{display:grid;gap:9px;max-width:620px}.checkout-form label{font-size:12px;font-weight:750;color:#334155}.checkout-form input,.checkout-form textarea{width:100%;padding:12px;border:1px solid #d9e0e7;border-radius:10px;background:#fff;color:#182435;font:inherit}.checkout-form button{width:100%;border:0;cursor:pointer}.checkout-form button:disabled{opacity:.55;cursor:not-allowed}#checkout-result{min-height:22px;color:#276749;font-size:13px}.cart-dock{position:sticky;bottom:10px;z-index:8;display:flex;justify-content:space-between;align-items:center;gap:12px;margin:18px 0;padding:12px 14px;border:1px solid #dbe2e9;border-radius:15px;background:#172e49;color:#fff;box-shadow:0 8px 30px #172e4933}.cart-dock button{min-height:40px;padding:8px 14px;border:0;border-radius:10px;background:#fff;color:#172e49;font-weight:800}' +
       '.booking-panel{margin-top:22px;padding:24px;border:1px solid #e1e6ec;border-radius:18px;background:#fff}.booking-inner{max-width:620px;margin:auto}.booking-panel h2{margin:5px 0;font-size:24px}.booking-panel p{color:#778495;font-size:13px}.booking-panel form{display:grid;gap:8px}.booking-panel label{font-size:12px;font-weight:750;color:#334155;margin-top:7px}.booking-panel input,.booking-panel select,.booking-panel textarea{width:100%;padding:12px;border:1px solid #d9e0e7;border-radius:10px;background:#fff;color:#182435;font:inherit}.booking-panel .button{width:100%;border:0;cursor:pointer}.booking-panel .button:disabled{opacity:.5;cursor:not-allowed}#booking-result{min-height:20px;color:#536276}.booking-empty{padding:14px;border:1px dashed #d9e0e7;border-radius:12px}.catalog-shell{margin-top:24px}.store-discovery{position:sticky;top:0;z-index:6;background:#f5f6f8;padding:10px 0 12px}.store-discovery label{display:block;font-size:12px;font-weight:800;margin-bottom:6px}.store-discovery input{width:100%;min-height:48px;border:1px solid #d7dee8;border-radius:14px;padding:0 14px;font:inherit;background:#fff}.store-discovery p{font-size:11px;color:#64748b;margin:5px 2px 0}.catalog-card[hidden],.category-section[hidden]{display:none!important}.catalog-header{display:flex;align-items:end;justify-content:space-between;gap:12px;padding:8px 2px 14px}.catalog-header h2{margin:3px 0 0;font-size:clamp(22px,4vw,29px);letter-spacing:-.025em}.catalog-kicker,.section-kicker{font-size:10px;text-transform:uppercase;letter-spacing:.15em;font-weight:850;color:#7c8998}.catalog-subtitle{color:#778495;font-size:12px;margin:6px 0 0}.category-nav{position:sticky;top:0;z-index:5;display:flex;align-items:center;gap:8px;overflow-x:auto;padding:11px 2px 13px;margin:0 0 8px;background:rgba(245,246,248,.95);backdrop-filter:blur(12px);scrollbar-width:none}.category-nav::-webkit-scrollbar{display:none}.category-nav-label{flex:0 0 auto;margin-right:3px;color:#8390a0;font-size:10px;text-transform:uppercase;letter-spacing:.1em;font-weight:800}.category-nav a{flex:0 0 auto;display:inline-flex;align-items:center;padding:8px 13px;border:1px solid #e1e6ec;border-radius:999px;background:#fff;color:#42546a;text-decoration:none;font-size:12px;font-weight:700}.category-nav a:hover{border-color:#9aabba;color:#182e46}' +
       '.category-section{scroll-margin-top:76px;margin:8px 0 28px}.section-heading{display:flex;align-items:end;justify-content:space-between;gap:10px;margin:0 1px 12px}.section-heading h3{font-size:19px;letter-spacing:-.02em;margin:3px 0 0}.item-count{font-size:11px;color:#8793a1}.catalog-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:15px}.catalog-card{overflow:hidden;border:1px solid #e6eaf0;border-radius:16px;background:#fff;box-shadow:0 5px 18px rgba(28,44,64,.035);min-width:0}.catalog-photo{overflow:hidden;background:#edf1f4;aspect-ratio:4/3}.catalog-photo img{display:block;width:100%;height:100%;object-fit:cover;transition:transform .25s ease}.catalog-card:hover .catalog-photo img{transform:scale(1.035)}.photo-placeholder{display:grid;place-items:center;width:100%;height:100%;background:linear-gradient(140deg,#e6ebef,#f4f6f8);color:#8694a3}.photo-placeholder span{display:grid;place-items:center;width:43px;height:43px;border:1px solid #cad3dc;border-radius:14px;font-size:18px;font-weight:800}.catalog-copy{padding:14px 15px 16px}.catalog-copy h4{margin:0;color:#1b2b3d;font-size:15px;line-height:1.35;overflow-wrap:anywhere}.item-description{margin:7px 0 0;color:#778495;font-size:12px;line-height:1.55;overflow-wrap:anywhere}.item-price{display:block;margin-top:12px;color:#172e49;font-size:15px;font-weight:850;font-variant-numeric:tabular-nums}' +
       '.menu-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.menu-card{display:flex;align-items:stretch;min-height:122px}.menu-card .catalog-photo{order:2;flex:0 0 116px;aspect-ratio:auto;min-height:122px}.menu-card .catalog-copy{flex:1;padding:14px;display:flex;flex-direction:column;align-items:flex-start}.menu-card .item-price{margin-top:auto;padding-top:10px}.service-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.service-card{display:flex;align-items:stretch}.service-card .catalog-photo{flex:0 0 104px;aspect-ratio:auto;min-height:112px}.service-card .catalog-copy{flex:1}.empty-state{padding:42px 22px;text-align:center;border:1px dashed #d7dfe7;border-radius:19px;background:#fff}.empty-icon{display:grid;place-items:center;width:46px;height:46px;margin:0 auto 12px;border-radius:15px;background:#edf2f6;color:#5d7188;font-size:22px}.empty-state h3{margin:0;font-size:17px}.empty-state p{max-width:430px;margin:8px auto 0;color:#778495;font-size:13px}.empty-action{margin-top:15px}.store-footer{margin-top:30px;padding:20px 4px;border-top:1px solid #e1e6ec;display:flex;justify-content:space-between;align-items:center;gap:12px;color:#8a96a3;font-size:11px}.store-footer strong{color:#586779;font-size:12px}' +
@@ -792,7 +936,9 @@ export function createApiServer({
       '<section class="catalog-shell" id="catalog"><div class="catalog-header"><div><span class="catalog-kicker">' + escapeHtml(presentation.eyebrow) +
       '</span><h2>' + escapeHtml(presentation.title) + '</h2><p class="catalog-subtitle">' + escapeHtml(presentation.intro) + '</p></div></div>' +
       (type === "ONLINE_SELLER" ? '<div class="store-discovery"><label for="store-search">Find products</label><input id="store-search" type="search" placeholder="Search products..." autocomplete="off"><p id="store-result-count" aria-live="polite"></p></div>' : '') +
-      categoryNav + catalogContent + '</section><footer class="store-footer"><strong>' + businessName +
+      categoryNav + catalogContent + '</section>' +
+      (type === "ONLINE_SELLER" ? '<section class="cart-panel" id="cart-panel" hidden><div style="display:flex;justify-content:space-between;align-items:center;gap:12px"><h2>Your cart</h2><button id="cart-close" type="button" class="button button-outline" style="background:#fff;color:#172e49;border-color:#dbe2e9">Close</button></div><div id="cart-items"></div><div class="cart-total"><span>Subtotal</span><strong>' + escapeHtml(business.currency || "USD") + ' <span id="cart-total">0.00</span></strong></div><p class="catalog-subtitle">The seller will confirm product availability, delivery arrangements and payment after receiving your order.</p><form id="store-checkout-form" class="checkout-form"><label for="checkout-name">Full name</label><input id="checkout-name" name="customerName" autocomplete="name" maxlength="160" required minlength="2"><label for="checkout-phone">Phone number</label><input id="checkout-phone" name="customerPhone" type="tel" autocomplete="tel" placeholder="+855..." maxlength="24" required><label for="checkout-email">Email (optional)</label><input id="checkout-email" name="customerEmail" type="email" autocomplete="email" maxlength="254"><label for="checkout-note">Order note (optional)</label><textarea id="checkout-note" name="customerNote" rows="3" maxlength="1000" placeholder="Delivery address or other instructions"></textarea><button id="checkout-submit" type="submit" class="button button-primary">Place order request</button><p id="checkout-result" role="status" aria-live="polite"></p></form></section><div class="cart-dock" id="cart-dock" hidden><span id="cart-summary">0 items</span><button id="cart-open" type="button">View cart</button></div>' : '') +
+      '<footer class="store-footer"><strong>' + businessName +
       '</strong><span>Store information provided by the business · Powered by SmartBiz</span></footer></main>' + storefrontSearchScript + bookingScript + '</body></html>';
 
     return headers.code(200).type("text/html; charset=utf-8").send(html);
