@@ -364,8 +364,8 @@ test("restaurant storefront uses menu language and groups menu items by section"
       address: "Phnom Penh",
       currency: "USD",
       products: [
-        { name: "Iced Latte", description: "Cold coffee", price: "3.50", imageUrl: null, category: { id: "drinks", name: "Drinks" } },
-        { name: "Croissant", description: "Butter pastry", price: "2.50", imageUrl: null, category: { id: "bakery", name: "Bakery" } },
+        { id: "restaurant-latte", name: "Iced Latte", description: "Cold coffee", price: "3.50", imageUrl: null, category: { id: "drinks", name: "Drinks" } },
+        { id: "restaurant-croissant", name: "Croissant", description: "Butter pastry", price: "2.50", imageUrl: null, category: { id: "bakery", name: "Bakery" } },
       ],
     }) } },
     botToken: "miniapp-test-token",
@@ -379,6 +379,15 @@ test("restaurant storefront uses menu language and groups menu items by section"
   assert.ok(response.body.includes("Call to order"));
   assert.ok(response.body.includes('href="#category-drinks"'));
   assert.ok(response.body.includes("menu-grid"));
+  assert.ok(response.body.includes("Add to order"));
+  assert.ok(response.body.includes("id=\"cart-panel\""));
+  assert.ok(response.body.includes("Your order"));
+  assert.ok(response.body.includes("Place restaurant order"));
+  assert.ok(response.body.includes("checkout-fulfillment"));
+  assert.ok(response.body.includes("PICKUP"));
+  assert.ok(response.body.includes("DELIVERY"));
+  assert.ok(response.body.includes("restaurant-croissant"));
+  assert.ok(response.body.includes("The restaurant will confirm your order shortly."));
   await app.close();
 });
 
