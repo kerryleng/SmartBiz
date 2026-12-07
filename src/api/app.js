@@ -561,7 +561,7 @@ export function createApiServer({
     const body = parse(z.object({
       checkoutToken: z.string().uuid(),
       customerName: z.string().trim().min(2).max(160),
-      customerPhone: z.string().trim().regex(/^\\+?[0-9 ()-]{7,24}$/),
+      customerPhone: z.string().trim().regex(/^\+?[0-9 ()-]{7,24}$/),
       customerEmail: z.string().trim().email().max(254).optional(),
       customerNote: z.string().trim().max(1000).optional(),
       items: z.array(z.object({ productId: idSchema, quantity: z.coerce.number().int().min(1).max(99) }).strict()).min(1).max(50),
