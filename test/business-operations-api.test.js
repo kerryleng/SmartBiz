@@ -2277,8 +2277,8 @@ test("public online seller checkout creates a server-priced tenant order and is 
   let productQuery;
   const prisma = {
     business: { findFirst: async ({ where }) => {
-      assert.deepEqual(where, { slug: "kerry-shop", isActive: true, type: "ONLINE_SELLER" });
-      return { id: "tenant-shop", currency: "USD" };
+      assert.deepEqual(where, { slug: "kerry-shop", isActive: true, type: { in: ["ONLINE_SELLER", "RESTAURANT"] } });
+      return { id: "tenant-shop", currency: "USD", type: "ONLINE_SELLER" };
     } },
     $transaction: async (callback, options) => {
       assert.deepEqual(options, { isolationLevel: "Serializable" });
