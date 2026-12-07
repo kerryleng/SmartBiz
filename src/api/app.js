@@ -3526,8 +3526,7 @@ export function createApiServer({
         } catch (error) {
           const errorCode = error?.response?.error_code;
           const description = String(error?.response?.description || error?.message || "telegram_send_failed")
-            .replace(/[\r
-]+/g, " ").slice(0, 240);
+            .replace(/[\\r\\n]+/g, " ").slice(0, 240);
           await prisma.campaignDeliveryRecipient.updateMany({
             where: { id: recipient.id, businessId: context.businessId, status: "SENDING" },
             data: { status: "FAILED", lastError: errorCode ? `telegram_${errorCode}: ${description}` : description },
