@@ -424,7 +424,8 @@ export function createApiServer({
 
     const businessName = escapeHtml(attribution.campaign.business.name);
     const campaignName = escapeHtml(attribution.campaign.name);
-    const message = escapeHtml(attribution.campaign.message).replace(/\n/g, "<br>");
+    const message = escapeHtml(attribution.campaign.message).replace(/
+/g, "<br>");
     const campaignOffer = attribution.campaign.offerType === "PERCENT"
       ? `${Number(attribution.campaign.discountValue)}% off${attribution.campaign.maxDiscount ? ` · maximum ${escapeHtml(attribution.campaign.business.currency)} ${Number(attribution.campaign.maxDiscount).toFixed(2)}` : ""}`
       : attribution.campaign.offerType === "FIXED"
@@ -712,7 +713,8 @@ export function createApiServer({
     });
     if (!business) return notFound();
 
-    const type = business.type || "OTHER";\n    const supportsOrdering = ["ONLINE_SELLER", "RESTAURANT"].includes(type);
+    const type = business.type || "OTHER";
+    const supportsOrdering = ["ONLINE_SELLER", "RESTAURANT"].includes(type);
     const presentation = {
       RESTAURANT: {
         eyebrow: "FRESHLY PREPARED",
@@ -820,7 +822,7 @@ export function createApiServer({
         Number(product.price || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
       const name = escapeHtml(product.name);
       const searchable = escapeHtml([product.name, product.description || "", product.category?.name || ""].join(" ").toLowerCase());
-      const supportsOrdering = ["ONLINE_SELLER", "RESTAURANT"].includes(type);\n      const addToCart = supportsOrdering
+      const addToCart = supportsOrdering
         ? '<button class="add-to-cart" type="button" data-add-to-cart data-product-id="' + escapeHtml(product.id) +
           '" data-product-name="' + name + '" data-product-price="' + Number(product.price || 0).toFixed(2) + '">' + (type === "RESTAURANT" ? "Add to order" : "Add to cart") + '</button>'
         : "";
@@ -3468,7 +3470,9 @@ export function createApiServer({
         checkoutOfferText,
         offerLimits,
         `— ${campaign.business.name}`,
-      ].filter(Boolean).join("\n\n");
+      ].filter(Boolean).join("
+
+");
       const pending = await prisma.campaignDeliveryRecipient.findMany({
         where: { businessId: context.businessId, deliveryId: delivery.id, status: "PENDING" },
         orderBy: { createdAt: "asc" },
@@ -3524,7 +3528,8 @@ export function createApiServer({
         } catch (error) {
           const errorCode = error?.response?.error_code;
           const description = String(error?.response?.description || error?.message || "telegram_send_failed")
-            .replace(/[\r\n]+/g, " ").slice(0, 240);
+            .replace(/[\r
+]+/g, " ").slice(0, 240);
           await prisma.campaignDeliveryRecipient.updateMany({
             where: { id: recipient.id, businessId: context.businessId, status: "SENDING" },
             data: { status: "FAILED", lastError: errorCode ? `telegram_${errorCode}: ${description}` : description },
