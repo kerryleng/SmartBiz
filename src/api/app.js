@@ -712,7 +712,7 @@ export function createApiServer({
     });
     if (!business) return notFound();
 
-    const type = business.type || "OTHER";
+    const type = business.type || "OTHER";\n    const supportsOrdering = ["ONLINE_SELLER", "RESTAURANT"].includes(type);
     const presentation = {
       RESTAURANT: {
         eyebrow: "FRESHLY PREPARED",
@@ -876,7 +876,7 @@ export function createApiServer({
         'document.getElementById("cart-close").addEventListener("click",()=>{cartPanel.hidden=true;});' +
         'checkoutForm.addEventListener("submit",async event=>{event.preventDefault();if(!cart.size)return;checkoutButton.disabled=true;checkoutResult.textContent="Submitting your order…";const values=new FormData(checkoutForm);const fulfillment=String(values.get("fulfillment")||"");const noteParts=[];if(fulfillment)noteParts.push("Fulfillment: "+fulfillment);const customerNote=String(values.get("customerNote")||"").trim();if(customerNote)noteParts.push(customerNote);' +
         'try{const response=await fetch("/api/v1/public/stores/' + encodeURIComponent(slug) + '/orders",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({checkoutToken,customerName:String(values.get("customerName")||"").trim(),customerPhone:String(values.get("customerPhone")||"").trim(),customerEmail:String(values.get("customerEmail")||"").trim()||undefined,customerNote:noteParts.join(" · ")||undefined,items:[...cart.entries()].map(([productId,item])=>({productId,quantity:item.quantity}))})});const data=await response.json();if(!response.ok)throw new Error(data.error==="product_unavailable"?"One or more products are no longer available. Please refresh your cart.":data.error==="checkout_conflict_retry"?"Please submit your order again.":data.error||"Checkout is temporarily unavailable.");' +
-        'checkoutResult.textContent="Order "+data.order.orderNumber+" received. The seller will contact you to confirm availability and payment.";cart.clear();checkoutToken=crypto.randomUUID();checkoutForm.reset();renderCart();checkoutButton.disabled=true;' +
+        'checkoutResult.textContent="Order "+data.order.orderNumber+" received. " + (type === "RESTAURANT" ? "The restaurant will confirm your order shortly." : "The seller will contact you to confirm availability and payment.") + "";cart.clear();checkoutToken=crypto.randomUUID();checkoutForm.reset();renderCart();checkoutButton.disabled=true;' +
         '}catch(error){checkoutResult.textContent=error.message;checkoutButton.disabled=false;}});' +
         'input?.addEventListener("input",filter);filter();renderCart();})();</script>'
       : "";
