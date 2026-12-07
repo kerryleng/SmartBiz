@@ -4446,7 +4446,9 @@ export function createApiServer({
     if (!context.entitlements.featureFlags.includes("telegram_notifications")) return sendError(reply, 402, "feature_not_in_plan", { feature: "telegram_notifications", planCode: context.subscription.plan.code, action: "upgrade_plan" });
     if (!sendTelegramMessage) return sendError(reply, 503, "telegram_delivery_unavailable");
     try {
-      await sendTelegramMessage(String(identity.telegramId), "✅ SmartBiz test alert\\n\\nTelegram notifications are reachable from this account.");
+      await sendTelegramMessage(String(identity.telegramId), "✅ SmartBiz test alert
+
+Telegram notifications are reachable from this account.");
       return { sent: true };
     } catch {
       return sendError(reply, 502, "telegram_test_delivery_failed", { hint: "Open the SmartBiz bot in Telegram and press Start, then try again." });
