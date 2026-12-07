@@ -424,8 +424,7 @@ export function createApiServer({
 
     const businessName = escapeHtml(attribution.campaign.business.name);
     const campaignName = escapeHtml(attribution.campaign.name);
-    const message = escapeHtml(attribution.campaign.message).replace(/
-/g, "<br>");
+    const message = escapeHtml(attribution.campaign.message).replace(/\n/g, "<br>");
     const campaignOffer = attribution.campaign.offerType === "PERCENT"
       ? `${Number(attribution.campaign.discountValue)}% off${attribution.campaign.maxDiscount ? ` · maximum ${escapeHtml(attribution.campaign.business.currency)} ${Number(attribution.campaign.maxDiscount).toFixed(2)}` : ""}`
       : attribution.campaign.offerType === "FIXED"
