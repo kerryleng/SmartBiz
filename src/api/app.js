@@ -779,7 +779,7 @@ export function createApiServer({
     const typeLabel = escapeHtml(String(type).replaceAll("_", " ").toLowerCase());
     const safePhone = String(business.phone || "").replace(/[^0-9+]/g, "").slice(0, 24);
     const phoneLink = safePhone
-      ? '<a class="button button-primary" href="tel:' + escapeHtml(safePhone) + '">' + escapeHtml(presentation.contactLabel) + '</a>'
+      ? '<a class="button ' + (type === "RESTAURANT" ? "button-outline" : "button-primary") + '" href="tel:' + escapeHtml(safePhone) + '">' + escapeHtml(presentation.contactLabel) + '</a>'
       : "";
     const joinLink = '<a class="button button-outline" href="/join/' + encodeURIComponent(slug) + '">Join with Telegram</a>';
     const address = business.address
@@ -876,7 +876,7 @@ export function createApiServer({
         'document.querySelectorAll("[data-add-to-cart]").forEach(button=>button.addEventListener("click",()=>{const id=button.dataset.productId,existing=cart.get(id);if(existing)existing.quantity=Math.min(99,existing.quantity+1);else cart.set(id,{name:button.dataset.productName,price:Number(button.dataset.productPrice),quantity:1});checkoutResult.textContent="";checkoutButton.disabled=false;renderCart();cartPanel.hidden=false;cartPanel.scrollIntoView({behavior:"smooth",block:"start"});}));' +
         'document.getElementById("cart-open").addEventListener("click",()=>{cartPanel.hidden=false;cartPanel.scrollIntoView({behavior:"smooth",block:"start"});});' +
         'document.getElementById("cart-close").addEventListener("click",()=>{cartPanel.hidden=true;});' +
-        'checkoutForm.addEventListener("submit",async event=>{event.preventDefault();if(!cart.size)return;checkoutButton.disabled=true;checkoutResult.textContent="Submitting your order…";const values=new FormData(checkoutForm);const fulfillment=String(values.get("fulfillment")||"");const noteParts=[];if(fulfillment)noteParts.push("Fulfillment: "+fulfillment);const customerNote=String(values.get("customerNote")||"").trim();if(customerNote)noteParts.push(customerNote);' +
+        'checkoutForm.addEventListener("submit",async event=>{event.preventDefault();if(!cart.size)return;checkoutButton.disabled=true;checkoutResult.textContent="Submitting your order…";const values=new FormData(checkoutForm);const fulfillment=String(values.get("fulfillment")||"");const noteParts=[];if(fulfillment)noteParts.push("Fulfillment: "+fulfillment);const customerNote=String(values.get("customerNote")||"").trim().slice(0,950);if(customerNote)noteParts.push(customerNote);' +
         'try{const response=await fetch("/api/v1/public/stores/' + encodeURIComponent(slug) + '/orders",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({checkoutToken,customerName:String(values.get("customerName")||"").trim(),customerPhone:String(values.get("customerPhone")||"").trim(),customerEmail:String(values.get("customerEmail")||"").trim()||undefined,customerNote:noteParts.join(" · ")||undefined,items:[...cart.entries()].map(([productId,item])=>({productId,quantity:item.quantity}))})});const data=await response.json();if(!response.ok)throw new Error(data.error==="product_unavailable"?"One or more products are no longer available. Please refresh your cart.":data.error==="checkout_conflict_retry"?"Please submit your order again.":data.error||"Checkout is temporarily unavailable.");' +
         'checkoutResult.textContent="Order "+data.order.orderNumber+" received. "+' + JSON.stringify(orderSuccessMessage) + ';cart.clear();checkoutToken=crypto.randomUUID();checkoutForm.reset();renderCart();checkoutButton.disabled=true;' +
         '}catch(error){checkoutResult.textContent=error.message;checkoutButton.disabled=false;}});' +
@@ -900,6 +900,7 @@ export function createApiServer({
         '}catch(e){result.textContent=e.message;submit.disabled=false;}});})();</script>'
       : "";
     const bookingCta = supportsBooking ? '<a class="button button-outline" href="#booking">Book appointment</a>' : "";
+    const restaurantOrderCta = type === "RESTAURANT" ? '<a class="button button-primary" href="#catalog">Order online</a>' : "";
 
 
     const firstLetter = escapeHtml(String(business.name || "S").trim().slice(0, 1).toUpperCase() || "S");
@@ -933,7 +934,7 @@ export function createApiServer({
       '<header class="store-hero"><div class="hero-inner"><div class="eyebrow">' + escapeHtml(presentation.eyebrow) + '</div>' +
       '<div class="identity-row"><div class="store-avatar" aria-hidden="true">' + storeAvatarContent + '</div><div class="identity-copy"><h1>' + businessName +
       '</h1><span class="business-type">' + typeLabel + '</span></div></div><p class="hero-intro">' + escapeHtml(presentation.intro) + '</p>' +
-      '<div class="store-details">' + address + '</div><div class="hero-actions">' + phoneLink + bookingCta + joinLink + '</div></div></header>' +
+      '<div class="store-details">' + address + '</div><div class="hero-actions">' + restaurantOrderCta + phoneLink + bookingCta + joinLink + '</div></div></header>' +
       bookingSection +
       '<section class="catalog-shell" id="catalog"><div class="catalog-header"><div><span class="catalog-kicker">' + escapeHtml(presentation.eyebrow) +
       '</span><h2>' + escapeHtml(presentation.title) + '</h2><p class="catalog-subtitle">' + escapeHtml(presentation.intro) + '</p></div></div>' +
